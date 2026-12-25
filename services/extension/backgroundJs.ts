@@ -8,7 +8,7 @@ const SYSTEM_PROMPT = ${JSON.stringify(AGENT_SYSTEM_PROMPT)};
 
 const DEFAULT_SETTINGS = {
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.5-flash-lite',
   maxSteps: 40,
   includeScreenshots: true,
   cursorEnabled: true,
@@ -428,13 +428,37 @@ function parseJsonDecision(rawText) {
   }
 }
 
+const geminiModelCooldowns = {};
+
+function markExtModelCooldown(model, status, errBody) {
+  const txt = String(errBody || '');
+  if (status === 404 || /no longer available|not found/i.test(txt)) {
+    geminiModelCooldowns[model] = Date.now() + 60 * 60_000;
+  } else if (status === 429) {
+    const isDaily = /per\s*day|daily|18h|24h|retry in \d+h/i.test(txt);
+    geminiModelCooldowns[model] = Date.now() + (isDaily ? 30 * 60_000 : 60_000);
+  } else if (status >= 500) {
+    geminiModelCooldowns[model] = Date.now() + 20_000;
+  }
+}
+
 async function callGeminiDirect(settings, promptText, screenshotDataUrl) {
   const apiKey = String(settings.geminiApiKey || '').trim();
   if (!apiKey) {
     throw new Error('No Gemini API key configured. Add one in Options or pair with Vixora.');
   }
-  const preferredModel = String(settings.geminiModel || 'gemini-2.5-flash').trim();
-  const candidates = Array.from(new Set([preferredModel, 'gemini-2.5-flash', 'gemini-helium', 'gemini-3.5-flash-lite']));
+  const preferredModel = String(settings.geminiModel || 'gemini-3.5-flash-lite').trim();
+  const baseCandidates = Array.from(new Set([
+    preferredModel,
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-4-hydrogen',
+    'gemini-helium'
+  ]));
+  const now = Date.now();
+  const healthy = baseCandidates.filter((m) => (geminiModelCooldowns[m] || 0) <= now);
+  const cooling = baseCandidates.filter((m) => (geminiModelCooldowns[m] || 0) > now);
+  const candidates = [...healthy, ...cooling];
 
   const parts = [{ text: promptText }];
   if (screenshotDataUrl && screenshotDataUrl.startsWith('data:image/')) {
@@ -459,7 +483,7 @@ async function callGeminiDirect(settings, promptText, screenshotDataUrl) {
     const genConfig = {
       responseMimeType: 'application/json'
     };
-    // Only pass temperature to 2.5 models; newer Gemini 4 / Helium models manage sampling internally
+    // Only pass temperature to 2.5 models; newer Gemini 4 / Helium / Lite models manage sampling internally
     if (/^gemini-2\\.5/i.test(model)) {
       genConfig.temperature = 0.2;
     }
@@ -483,6 +507,7 @@ async function callGeminiDirect(settings, promptText, screenshotDataUrl) {
       if (res.status === 401 || res.status === 403) {
         throw new Error('Gemini API key was rejected (HTTP ' + res.status + '). Check your key in Options.');
       }
+      markExtModelCooldown(model, res.status, errBody);
       continue;
     }
 
@@ -492,6 +517,7 @@ async function callGeminiDirect(settings, promptText, screenshotDataUrl) {
       lastErr = new Error(\`Gemini (\${model}) returned an empty response.\`);
       continue;
     }
+    delete geminiModelCooldowns[model];
     return { decision: parseJsonDecision(rawText), model };
   }
   throw lastErr || new Error('All Gemini models failed.');
@@ -523,13 +549,26 @@ async function callVixoraServerPlan(settings, promptText, screenshotDataUrl) {
 }
 
 async function planNextAction(settings, promptText, screenshotDataUrl) {
-  if (settings.geminiApiKey && String(settings.geminiApiKey).trim()) {
-    agentState.engineUsed = 'gemini_direct';
-    return await callGeminiDirect(settings, promptText, screenshotDataUrl);
+  const hasDirectKey = Boolean(settings.geminiApiKey && String(settings.geminiApiKey).trim());
+  const hasRelayToken = Boolean(settings.vixoraPairingToken && String(settings.vixoraPairingToken).trim());
+  let directErr = null;
+
+  if (hasDirectKey) {
+    try {
+      agentState.engineUsed = 'gemini_direct';
+      return await callGeminiDirect(settings, promptText, screenshotDataUrl);
+    } catch (err) {
+      directErr = err;
+      if (!hasRelayToken) throw err;
+    }
   }
-  if (settings.vixoraPairingToken && String(settings.vixoraPairingToken).trim()) {
+  if (hasRelayToken) {
     agentState.engineUsed = 'vixora_server';
-    return await callVixoraServerPlan(settings, promptText, screenshotDataUrl);
+    try {
+      return await callVixoraServerPlan(settings, promptText, screenshotDataUrl);
+    } catch (relayErr) {
+      throw directErr || relayErr;
+    }
   }
   throw new Error('Please add your Gemini API key in Extension Options (or pair with your Vixora server) before starting a task.');
 }
@@ -1436,7 +1475,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       case 'TEST_GEMINI_KEY': {
         const key = String(msg.apiKey || '').trim();
-        const model = String(msg.model || 'gemini-2.5-flash').trim();
+        const model = String(msg.model || 'gemini-3.5-flash-lite').trim();
         if (!key) throw new Error('Enter a Gemini API key first.');
         const res = await fetch(\`https://generativelanguage.googleapis.com/v1beta/models/\${encodeURIComponent(model)}:generateContent\`, {
           method: 'POST',

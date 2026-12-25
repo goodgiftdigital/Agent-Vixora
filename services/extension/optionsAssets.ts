@@ -28,10 +28,11 @@ export const OPTIONS_HTML = `<!DOCTYPE html>
         <div>
           <label for="geminiModel">Gemini Model</label>
           <select id="geminiModel">
-            <option value="gemini-2.5-flash">gemini-2.5-flash (Recommended — Fast)</option>
-            <option value="gemini-2.5-pro">gemini-2.5-pro (Complex Reasoning)</option>
-            <option value="gemini-helium">gemini-helium (Gemini 4 Flash)</option>
-            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra-Fast)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Recommended — High Quota, Fast)</option>
+            <option value="gemini-2.5-flash">gemini-2.5-flash (Fast &amp; Balanced)</option>
+            <option value="gemini-4-hydrogen">gemini-4-hydrogen (Smart Reasoning)</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro (Complex Tasks)</option>
+            <option value="gemini-helium">gemini-helium (20/day Free Tier Cap)</option>
           </select>
         </div>
         <div>
@@ -302,7 +303,7 @@ function loadSettings() {
     if (!res?.ok) return;
     const s = res.settings || {};
     fields.geminiApiKey.value = s.geminiApiKey || '';
-    fields.geminiModel.value = s.geminiModel || 'gemini-2.5-flash';
+    fields.geminiModel.value = s.geminiModel || 'gemini-3.5-flash-lite';
     fields.maxSteps.value = s.maxSteps || 40;
     fields.cursorEnabled.checked = s.cursorEnabled !== false;
     fields.useAgentTabGroup.checked = s.useAgentTabGroup !== false;

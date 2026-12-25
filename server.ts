@@ -101,7 +101,8 @@ import {
   runRoutedToolChatTurn,
   createAvailableGeminiClient,
   markGeminiKeyError,
-  markGeminiKeyHealthy
+  markGeminiKeyHealthy,
+  getGeminiApiKeyPool
 } from './services/aiRouterService';
 import {
   getBrowserAgentStatus,
@@ -2706,18 +2707,15 @@ Return JSON in this EXACT schema:
       if (!goal) {
         return res.status(400).json({ ok: false, error: 'Missing required "goal" parameter.' });
       }
-      const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
-      if (!apiKey) {
-        return res.status(500).json({ ok: false, error: 'GEMINI_API_KEY is not configured on the server.' });
+      const keyPool = getGeminiApiKeyPool();
+      if (keyPool.length === 0) {
+        return res.status(500).json({ ok: false, error: 'No Gemini API key is configured on the server. Add GEMINI_API_KEY in Settings > Secrets.' });
       }
 
       // Ensure built-in browser engine is active (pauses extension mode cleanly)
       await setBrowserEngine('playwright');
 
-      const taskAi = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-      });
+      const playwrightModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-helium'];
 
       const history: any[] = [
         {
@@ -2737,15 +2735,39 @@ Return JSON in this EXACT schema:
       });
 
       for (let step = 1; step <= maxSteps; step++) {
-        const interaction: any = await taskAi.interactions.create({
-          model: 'gemini-helium',
-          input: history,
-          system_instruction:
-            'You are Vixora Playwright Browser Agent. Use the browser_* tools to browse public web pages, interact with elements, extract content, or capture screenshots to fulfill the user goal. Keep the browser open after finishing so the user can view the final result unless they asked to close it. Never enter passwords or secrets.',
-          tools: browserToolJsonSchemas as any,
-          generation_config: { thinking_level: 'low' },
-          store: false
-        });
+        let interaction: any = null;
+        let lastStepErr: any = null;
+        for (const keyEntry of keyPool) {
+          const taskAi = new GoogleGenAI({
+            apiKey: keyEntry.key,
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+          });
+          for (const model of playwrightModels) {
+            try {
+              const payload: any = {
+                model,
+                input: history,
+                system_instruction:
+                  'You are Vixora Playwright Browser Agent. Use the browser_* tools to browse public web pages, interact with elements, extract content, or capture screenshots to fulfill the user goal. Keep the browser open after finishing so the user can view the final result unless they asked to close it. Never enter passwords or secrets.',
+                tools: browserToolJsonSchemas as any,
+                store: false
+              };
+              if (model !== 'gemini-3.5-flash-lite' && !/^gemini-2\.5/i.test(model)) {
+                payload.generation_config = { thinking_level: 'low' };
+              }
+              interaction = await taskAi.interactions.create(payload);
+              break;
+            } catch (err: any) {
+              lastStepErr = err;
+              const status = Number(err?.status || err?.statusCode || 0);
+              if (status === 401 || status === 403) break;
+            }
+          }
+          if (interaction) break;
+        }
+        if (!interaction) {
+          throw lastStepErr || new Error('All configured Gemini models failed for Playwright browser task.');
+        }
 
         const steps = Array.isArray(interaction.steps) ? interaction.steps : [];
         const fnCalls = steps.filter((s: any) => s.type === 'function_call');

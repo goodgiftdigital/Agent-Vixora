@@ -93,26 +93,51 @@ function markSuccess(id: string): void {
   s.lastError = null;
 }
 
-function classifyErrorCooldownMs(err: any): { cooldownMs: number; summary: string } {
+function classifyErrorCooldownMs(err: any): { cooldownMs: number; summary: string; isAuthFailure: boolean } {
   const status = Number(err?.status || err?.statusCode || err?.code || 0);
-  const msg = String(err?.message || err || 'Unknown upstream error').slice(0, 220);
+  const msg = String(err?.message || err || 'Unknown upstream error').slice(0, 260);
   if (status === 401 || status === 403 || /api_key_invalid|permission_denied|unauthorized|invalid api key/i.test(msg)) {
-    return { cooldownMs: 10 * 60_000, summary: 'Key rejected or unauthorized' };
+    return { cooldownMs: 10 * 60_000, summary: 'Key rejected or unauthorized', isAuthFailure: true };
+  }
+  if (status === 404 || /no longer available|not found|does not exist/i.test(msg)) {
+    return { cooldownMs: 60 * 60_000, summary: 'Model unavailable for this key', isAuthFailure: false };
   }
   if (status === 429 || /resource_exhausted|rate.?limit|quota|too many requests|credit|insufficient_quota/i.test(msg)) {
-    return { cooldownMs: 60_000, summary: 'Rate limited or quota reached' };
+    // Daily free-tier caps (e.g. "limit: 20 requests per day") should stay cooled down longer so healthy models respond instantly
+    if (/per\s*day|daily|18h|24h|retry in \d+h/i.test(msg)) {
+      return { cooldownMs: 30 * 60_000, summary: 'Daily model quota reached — routed to another model', isAuthFailure: false };
+    }
+    return { cooldownMs: 60_000, summary: 'Rate limited — routed to another model', isAuthFailure: false };
   }
   if (status >= 500 || /timeout|overloaded|unavailable|econnreset|fetch failed|network/i.test(msg)) {
-    return { cooldownMs: 20_000, summary: 'Temporarily unavailable' };
+    return { cooldownMs: 20_000, summary: 'Temporarily unavailable', isAuthFailure: false };
   }
-  return { cooldownMs: 10_000, summary: msg };
+  return { cooldownMs: 10_000, summary: msg, isAuthFailure: false };
 }
 
-function markFailure(id: string, err: any): void {
+function markFailure(id: string, err: any): { isAuthFailure: boolean } {
   const s = getStats(id);
-  const { cooldownMs, summary } = classifyErrorCooldownMs(err);
+  const { cooldownMs, summary, isAuthFailure } = classifyErrorCooldownMs(err);
   s.cooldownUntilMs = Date.now() + cooldownMs;
   s.lastError = summary;
+  return { isAuthFailure };
+}
+
+const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
+  'gemini-helium'
+];
+
+function getModelSlotId(keyId: string, model: string): string {
+  return `${keyId}::${model}`;
+}
+
+function getOrderedModelsForKey(keyId: string, models: string[]): string[] {
+  const healthy = models.filter((m) => !isInCooldown(getModelSlotId(keyId, m)));
+  const cooling = models.filter((m) => isInCooldown(getModelSlotId(keyId, m)));
+  return [...healthy, ...cooling];
 }
 
 function hashKeyFingerprint(key: string): string {
@@ -209,7 +234,12 @@ export function createAvailableGeminiClient(options: { apiVersion?: string } = {
 
 export function markGeminiKeyError(keyId: string, err: any): void {
   if (!keyId) return;
-  markFailure(keyId, err);
+  const info = classifyErrorCooldownMs(err);
+  // Only cool down the entire key for Live Voice / shared helpers if the key itself is rejected (401/403).
+  // Per-model 429s must NOT block unrelated models like gemini-4-live!
+  if (info.isAuthFailure) {
+    markFailure(keyId, err);
+  }
 }
 
 export function markGeminiKeyHealthy(keyId: string): void {
@@ -343,23 +373,32 @@ export function getAvailableAiProviders(): ProviderHealthSummary[] {
 
   const geminiPool = getGeminiApiKeyPool();
   if (geminiPool.length > 0) {
-    const anyAvailable = geminiPool.some((k) => !isInCooldown(k.id));
+    const anyAvailable = geminiPool.some(
+      (k) => !isInCooldown(k.id) && DEFAULT_GEMINI_MODELS.some((m) => !isInCooldown(getModelSlotId(k.id, m)))
+    );
     const latestStats = geminiPool.map((k) => getStats(k.id));
     const lastUsed = latestStats
       .map((s) => s.lastUsedAt)
       .filter((x): x is string => Boolean(x))
       .sort()
       .pop() || null;
+    const activeDefaultModel =
+      DEFAULT_GEMINI_MODELS.find((m) => geminiPool.some((k) => !isInCooldown(getModelSlotId(k.id, m)))) ||
+      DEFAULT_GEMINI_MODELS[0];
     const soonestCooldown = anyAvailable
       ? null
-      : new Date(Math.min(...latestStats.map((s) => s.cooldownUntilMs))).toISOString();
+      : new Date(
+          Math.min(
+            ...geminiPool.flatMap((k) => DEFAULT_GEMINI_MODELS.map((m) => getStats(getModelSlotId(k.id, m)).cooldownUntilMs))
+          )
+        ).toISOString();
     summaries.push({
       id: 'gemini',
       label: 'Google Gemini Pool',
       kind: 'gemini',
       configured: true,
       keyCount: geminiPool.length,
-      defaultModel: 'gemini-helium',
+      defaultModel: activeDefaultModel,
       available: anyAvailable,
       cooldownUntil: soonestCooldown,
       lastUsedAt: lastUsed,
@@ -372,7 +411,7 @@ export function getAvailableAiProviders(): ProviderHealthSummary[] {
       kind: 'gemini',
       configured: false,
       keyCount: 0,
-      defaultModel: 'gemini-helium',
+      defaultModel: DEFAULT_GEMINI_MODELS[0],
       available: false,
       cooldownUntil: null,
       lastUsedAt: null,
@@ -457,16 +496,18 @@ export async function generateRoutedTextOrJson(req: RoutedTextRequest): Promise<
   const geminiModels =
     req.preferredGeminiModels && req.preferredGeminiModels.length > 0
       ? req.preferredGeminiModels
-      : ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+      : DEFAULT_GEMINI_MODELS;
 
-  // 1. Gemini key pool + model fallback chain
+  // 1. Gemini key pool + per-model failover (a 429 on one model never blocks other healthy models!)
   const geminiKeys = getOrderedGeminiKeys();
   for (const keyEntry of geminiKeys) {
     const ai = new GoogleGenAI({
       apiKey: keyEntry.key,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
     });
-    for (const model of geminiModels) {
+    const orderedModels = getOrderedModelsForKey(keyEntry.id, geminiModels);
+    for (const model of orderedModels) {
+      const slotId = getModelSlotId(keyEntry.id, model);
       try {
         const inputPayload: any = req.image
           ? [
@@ -481,7 +522,7 @@ export async function generateRoutedTextOrJson(req: RoutedTextRequest): Promise<
           store: false
         };
         if (req.systemInstruction) payload.system_instruction = req.systemInstruction;
-        if (req.thinkingLevel && model !== 'gemini-3.5-flash-lite') {
+        if (req.thinkingLevel && model !== 'gemini-3.5-flash-lite' && !/^gemini-2\.5/i.test(model)) {
           payload.generation_config = { thinking_level: req.thinkingLevel };
         }
         if (req.jsonSchema) {
@@ -505,6 +546,7 @@ export async function generateRoutedTextOrJson(req: RoutedTextRequest): Promise<
           JSON.parse(text);
         }
         markSuccess(keyEntry.id);
+        markSuccess(slotId);
         return {
           text,
           providerId: 'gemini',
@@ -512,12 +554,13 @@ export async function generateRoutedTextOrJson(req: RoutedTextRequest): Promise<
           model
         };
       } catch (err: any) {
-        const status = Number(err?.status || err?.statusCode || 0);
         errors.push(`gemini/${model}: ${String(err?.message || err).slice(0, 90)}`);
-        if (status === 401 || status === 403 || status === 429) {
+        const { isAuthFailure } = markFailure(slotId, err);
+        if (isAuthFailure) {
           markFailure(keyEntry.id, err);
-          break; // Move straight to next API key / external provider!
+          break; // Key itself is rejected — move straight to next API key / external provider
         }
+        // Per-model 429 / 404 / 5xx — keep going to the next healthy Gemini model!
       }
     }
   }
@@ -650,14 +693,15 @@ export async function runRoutedToolChatTurn(params: {
   const maxRounds = Math.max(1, Math.min(8, params.maxRounds ?? 6));
   const errors: string[] = [];
 
-  // 1. Try Gemini key pool + model fallback chain via Interactions API
-  const geminiModels = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+  // 1. Try Gemini key pool + per-model failover via Interactions API
   for (const keyEntry of getOrderedGeminiKeys()) {
     const ai = new GoogleGenAI({
       apiKey: keyEntry.key,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
     });
-    for (const model of geminiModels) {
+    const orderedModels = getOrderedModelsForKey(keyEntry.id, DEFAULT_GEMINI_MODELS);
+    for (const model of orderedModels) {
+      const slotId = getModelSlotId(keyEntry.id, model);
       try {
         const historyInput: any[] = [
           { type: 'user_input', content: [{ type: 'text', text: params.userPrompt }] }
@@ -674,7 +718,7 @@ export async function runRoutedToolChatTurn(params: {
             tools: params.tools,
             store: false
           };
-          if (model !== 'gemini-3.5-flash-lite') {
+          if (model !== 'gemini-3.5-flash-lite' && !/^gemini-2\.5/i.test(model)) {
             payload.generation_config = { thinking_level: 'low' };
           }
           const interaction: any = await ai.interactions.create(payload);
@@ -710,6 +754,7 @@ export async function runRoutedToolChatTurn(params: {
         }
 
         markSuccess(keyEntry.id);
+        markSuccess(slotId);
         return {
           reply: finalReply || (lastActionBadge ? `Done — ran ${lastActionBadge}.` : 'I am ready whenever you need me!'),
           providerId: 'gemini',
@@ -719,12 +764,13 @@ export async function runRoutedToolChatTurn(params: {
           toolsExecuted
         };
       } catch (err: any) {
-        const status = Number(err?.status || err?.statusCode || 0);
         errors.push(`gemini/${model}: ${String(err?.message || err).slice(0, 90)}`);
-        if (status === 401 || status === 403 || status === 429) {
+        const { isAuthFailure } = markFailure(slotId, err);
+        if (isAuthFailure) {
           markFailure(keyEntry.id, err);
           break;
         }
+        // Per-model 429 / 404 / 5xx — try the next healthy Gemini model!
       }
     }
   }
