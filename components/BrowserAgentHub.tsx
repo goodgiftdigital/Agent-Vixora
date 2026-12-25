@@ -1330,7 +1330,7 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
                   Pair Your Signed-In Chrome Browser
                 </h2>
                 <p className={`text-[11px] mt-0.5 ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-                  Install the Chrome Companion once, or click <strong>Built-In Browser</strong> above if you don&apos;t want an extension.
+                  Install the upgraded autonomous MV3 Side Panel agent (v2.0) with a smooth virtual cursor, dedicated orange <strong>AI Agent</strong> tab group, and optional standalone Gemini key or zero-key Vixora pairing.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

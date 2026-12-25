@@ -5,6 +5,7 @@ import type { IncomingMessage } from 'http';
 import { WebSocket } from 'ws';
 import { closeBrowser } from './browserTool.js';
 import { generateRoutedTextOrJson } from './aiRouterService';
+import { AGENT_SYSTEM_PROMPT } from './extension/systemPrompt';
 
 export type BrowserEngine = 'playwright' | 'extension';
 export type PairedDeviceType = 'chrome_extension' | 'android';
@@ -450,6 +451,77 @@ export function verifyPairedAndroidToken(
     id: record.id,
     label: record.label,
     deviceType: record.deviceType
+  };
+}
+
+export function verifyPairedExtensionToken(
+  rawToken: string
+): { id: string; label: string; deviceType: PairedDeviceType } | null {
+  const record = findTokenRecord(rawToken);
+  if (!record || record.deviceType === 'android') return null;
+  return {
+    id: record.id,
+    label: record.label,
+    deviceType: record.deviceType || 'chrome_extension'
+  };
+}
+
+export async function planExtensionAutonomousStep(input: {
+  promptText: string;
+  screenshotDataUrl?: string | null;
+  customInstructions?: string;
+}): Promise<{ decision: Record<string, any>; model: string; providerLabel: string }> {
+  const prompt = String(input.promptText || '').trim().slice(0, 32000);
+  if (!prompt) throw new Error('Missing promptText for extension planner.');
+
+  let image: { data: string; mimeType: string } | null = null;
+  if (typeof input.screenshotDataUrl === 'string' && input.screenshotDataUrl.startsWith('data:image/')) {
+    const match = input.screenshotDataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (match && match[2].length < 6_000_000) {
+      image = {
+        mimeType: match[1] === 'image/jpg' ? 'image/jpeg' : match[1],
+        data: match[2]
+      };
+    }
+  }
+
+  const custom = typeof input.customInstructions === 'string' ? input.customInstructions.trim().slice(0, 2000) : '';
+  const systemInstruction = custom
+    ? `${AGENT_SYSTEM_PROMPT}\n\n## USER CUSTOM INSTRUCTIONS\n${custom}`
+    : AGENT_SYSTEM_PROMPT;
+
+  const routed = await generateRoutedTextOrJson({
+    prompt,
+    systemInstruction,
+    image,
+    expectJson: true,
+    thinkingLevel: 'low'
+  });
+
+  const cleaned = String(routed.text || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let decision: Record<string, any>;
+  try {
+    decision = JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      decision = JSON.parse(cleaned.slice(start, end + 1));
+    } else {
+      throw new Error('Planner did not return valid JSON.');
+    }
+  }
+
+  return {
+    decision,
+    model: routed.model,
+    providerLabel: routed.providerLabel
   };
 }
 

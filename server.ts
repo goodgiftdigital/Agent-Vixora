@@ -132,6 +132,8 @@ import {
   resolveAndroidVerification,
   setAndroidChatHandler,
   verifyPairedAndroidToken,
+  verifyPairedExtensionToken,
+  planExtensionAutonomousStep,
   notifyAndroidLiveEvent,
   runAutonomousBrowserTask,
   setBrowserEngine,
@@ -2469,6 +2471,41 @@ Return JSON in this EXACT schema:
       res.json({ ok: true, task: run });
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Browser task failed.' });
+    }
+  });
+
+  app.options('/api/browser-agent/extension/plan', (req, res) => {
+    const reqOrigin = String(req.headers.origin || '');
+    if (reqOrigin.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.status(204).end();
+  });
+
+  app.post('/api/browser-agent/extension/plan', async (req, res) => {
+    const reqOrigin = String(req.headers.origin || '');
+    if (reqOrigin.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearer = /^Bearer\s+/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+      const device = verifyPairedExtensionToken(bearer);
+      if (!device) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized or invalid Chrome extension pairing token.' });
+      }
+      const result = await planExtensionAutonomousStep({
+        promptText: req.body?.promptText,
+        screenshotDataUrl: req.body?.screenshotDataUrl,
+        customInstructions: req.body?.customInstructions
+      });
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Extension planning failed.' });
     }
   });
 
