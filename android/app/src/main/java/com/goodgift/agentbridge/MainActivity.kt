@@ -3,10 +3,12 @@ package com.goodgift.agentbridge
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.goodgift.agentbridge.bridge.BridgeController
+import com.goodgift.agentbridge.model.AgentSubTab
 import com.goodgift.agentbridge.service.BridgeForegroundService
 import com.goodgift.agentbridge.ui.screens.ActivityScreen
 import com.goodgift.agentbridge.ui.screens.DashboardScreen
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
             GgdBridgeTheme {
                 val uiState by BridgeController.uiState.collectAsStateWithLifecycle()
                 var currentTab by remember { mutableStateOf(BridgeTab.DASHBOARD) }
+                var agentSubTab by remember { mutableStateOf(AgentSubTab.CHAT) }
                 var showActivityLog by remember { mutableStateOf(false) }
                 var showSetupWizard by remember {
                     mutableStateOf(!deepLinkAutoPaired && !uiState.setupWizardCompleted && !uiState.isPaired)
@@ -80,6 +84,15 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.RequestPermission()
                 ) {
                     BridgeController.refreshPermissions()
+                }
+
+                val recordAudioLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    BridgeController.refreshPermissions()
+                    if (granted) {
+                        BridgeController.startLiveVoice()
+                    }
                 }
 
                 val mediaProjectionLauncher = rememberLauncherForActivityResult(
@@ -193,12 +206,44 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onNavigateToPair = { currentTab = BridgeTab.PAIR },
                                 onNavigateToPermissions = { currentTab = BridgeTab.PERMISSIONS },
-                                onOpenSetupWizard = { showSetupWizard = true }
+                                onOpenSetupWizard = { showSetupWizard = true },
+                                onOpenChat = {
+                                    agentSubTab = AgentSubTab.CHAT
+                                    currentTab = BridgeTab.TASKS
+                                },
+                                onOpenVoice = {
+                                    agentSubTab = AgentSubTab.VOICE
+                                    currentTab = BridgeTab.TASKS
+                                }
                             )
 
                             BridgeTab.TASKS -> TasksScreen(
                                 state = uiState,
-                                onCreateTask = { goal -> BridgeController.createTask(goal) },
+                                selectedSubTab = agentSubTab,
+                                onSelectSubTab = { agentSubTab = it },
+                                onSendChat = { text -> BridgeController.sendChatMessage(text) },
+                                onClearChat = { BridgeController.clearChatHistory() },
+                                onRespondVerification = { id, approved, reply ->
+                                    BridgeController.respondToVerification(id, approved, reply)
+                                },
+                                onStartLiveVoice = {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        BridgeController.startLiveVoice()
+                                    } else {
+                                        recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                                onStopLiveVoice = { BridgeController.stopLiveVoice() },
+                                onToggleVoiceMute = { BridgeController.toggleLiveVoiceMute() },
+                                onToggleVoiceSpeaker = { BridgeController.toggleLiveVoiceSpeaker() },
+                                onSelectVoiceName = { voice -> BridgeController.selectLiveVoiceName(voice) },
+                                onCreateTask = { goal, delayMinutes ->
+                                    BridgeController.createTask(goal, delayMinutes = delayMinutes)
+                                },
                                 onControlTask = { id, action -> BridgeController.controlTask(id, action) },
                                 onRefreshTasks = { BridgeController.refreshTasks() },
                                 onVisionScan = { BridgeController.analyzeScreenWithVision() },

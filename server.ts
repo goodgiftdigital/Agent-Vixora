@@ -79,6 +79,7 @@ import {
 } from './services/serverMemoryService';
 import {
   listMcpServers,
+  getMcpServer,
   sanitizeMcpServerForClient,
   upsertMcpServer,
   deleteMcpServer,
@@ -116,6 +117,15 @@ import {
   createAndroidTask,
   controlAndroidTask,
   analyzeAndroidScreenWithVision,
+  listAndroidChatMessages,
+  appendAndroidChatMessage,
+  clearAndroidChatHistory,
+  getPendingAndroidVerification,
+  requestAndroidVerification,
+  resolveAndroidVerification,
+  setAndroidChatHandler,
+  verifyPairedAndroidToken,
+  notifyAndroidLiveEvent,
   runAutonomousBrowserTask,
   setBrowserEngine,
   publishPlaywrightUpdate,
@@ -2294,8 +2304,10 @@ Return JSON in this EXACT schema:
       const createdBy = ['web', 'android_app', 'voice', 'chat'].includes(String(req.body?.createdBy))
         ? req.body.createdBy
         : 'web';
+      const scheduledFor = typeof req.body?.scheduledFor === 'string' ? req.body.scheduledFor : undefined;
+      const delayMinutes = typeof req.body?.delayMinutes === 'number' ? req.body.delayMinutes : undefined;
       const startImmediately = req.body?.startImmediately !== false;
-      const task = createAndroidTask(goal, { maxSteps, createdBy, startImmediately });
+      const task = createAndroidTask(goal, { maxSteps, createdBy, scheduledFor, delayMinutes, startImmediately });
       res.json({ ok: true, task, tasks: listAndroidTasks() });
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Failed creating Android task.' });
@@ -2327,6 +2339,48 @@ Return JSON in this EXACT schema:
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Android Vision analysis failed.' });
     }
+  });
+
+  app.get('/api/browser-agent/android/chat', (_req, res) => {
+    res.json({
+      ok: true,
+      messages: listAndroidChatMessages(),
+      pendingVerification: getPendingAndroidVerification()
+    });
+  });
+
+  app.post('/api/browser-agent/android/chat', async (req, res) => {
+    try {
+      const text = String(req.body?.text || '').trim().slice(0, 2000);
+      if (!text) return res.status(400).json({ ok: false, error: 'Message text is required.' });
+      const reply = await runAndroidChatTurn({
+        text,
+        channel: req.body?.channel === 'voice' ? 'voice' : 'chat',
+        sendStatus: () => {}
+      });
+      res.json({
+        ok: true,
+        reply,
+        messages: listAndroidChatMessages(),
+        tasks: listAndroidTasks(),
+        pendingVerification: getPendingAndroidVerification()
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Vixora mobile chat failed.' });
+    }
+  });
+
+  app.delete('/api/browser-agent/android/chat', (_req, res) => {
+    clearAndroidChatHistory();
+    res.json({ ok: true, messages: [] });
+  });
+
+  app.post('/api/browser-agent/android/verification/:id/respond', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const approved = Boolean(req.body?.approved);
+    const reply = typeof req.body?.reply === 'string' ? req.body.reply : '';
+    const resolved = resolveAndroidVerification(id, approved, reply);
+    res.json({ ok: resolved, pendingVerification: getPendingAndroidVerification() });
   });
 
   app.post('/api/browser-agent/settings', (req, res) => {
@@ -3593,7 +3647,9 @@ Return JSON in this EXACT schema:
           label: { type: Type.STRING, description: 'Short cursor label shown beside the visual pointer.' },
           prompt: { type: Type.STRING, description: 'Question/instruction for vision_analyze.' },
           showTags: { type: Type.BOOLEAN, description: 'Draw numbered bounding boxes on the phone screen.' },
-          taskGoal: { type: Type.STRING, description: 'Goal for create_task autonomous device agent.' },
+          taskGoal: { type: Type.STRING, description: 'Goal for create_task autonomous device agent. Runs IMMEDIATELY in real time unless scheduledFor or delayMinutes is explicitly requested by the user.' },
+          scheduledFor: { type: Type.STRING, description: 'Optional ISO-8601 future timestamp ONLY when the user explicitly told you a specific date/time to run the task.' },
+          delayMinutes: { type: Type.NUMBER, description: 'Optional minutes to delay ONLY when the user explicitly said "in X minutes/hours". Omit for immediate real-time execution.' },
           taskId: { type: Type.STRING, description: 'Task ID for pause_task/resume_task/stop_task/delete_task.' },
           query: { type: Type.STRING, description: 'Search query for find_elements.' },
           contentDescription: { type: Type.STRING },
@@ -3615,8 +3671,540 @@ Return JSON in this EXACT schema:
         required: ['action']
       }
     },
+    {
+      name: 'askUserVerification',
+      description:
+        'Asks the user directly on the Android mobile app for real-time verification, confirmation, or clarification before proceeding with an action or task, and waits for their reply.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          question: { type: Type.STRING, description: 'Clear question for the user to verify or answer.' },
+          context: { type: Type.STRING, description: 'Short context explaining what action will happen after approval.' },
+          options: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Up to 4 quick reply choices (e.g. ["Approve & Continue", "Cancel"]).'
+          }
+        },
+        required: ['question']
+      }
+    },
     ...browserToolDeclarations
   ];
+
+  const ANDROID_FRIENDLY_PACKAGES: Record<string, string> = {
+    youtube: 'com.google.android.youtube',
+    chrome: 'com.android.chrome',
+    whatsapp: 'com.whatsapp',
+    'whatsapp business': 'com.whatsapp.w4b',
+    instagram: 'com.instagram.android',
+    tiktok: 'com.zhiliaoapp.musically',
+    facebook: 'com.facebook.katana',
+    twitter: 'com.twitter.android',
+    x: 'com.twitter.android',
+    telegram: 'org.telegram.messenger',
+    gmail: 'com.google.android.gm',
+    maps: 'com.google.android.apps.maps',
+    'google maps': 'com.google.android.apps.maps',
+    settings: 'com.android.settings',
+    camera: 'com.sec.android.app.camera',
+    calculator: 'com.sec.android.app.popupcalculator',
+    clock: 'com.sec.android.app.clockpackage',
+    spotify: 'com.spotify.music',
+    playstore: 'com.android.vending',
+    'play store': 'com.android.vending',
+    phone: 'com.samsung.android.dialer',
+    messages: 'com.google.android.apps.messaging',
+    contacts: 'com.samsung.android.app.contacts',
+    files: 'com.sec.android.app.myfiles'
+  };
+
+  const resolveAndroidPackage = (rawPkg?: string): string => {
+    const clean = String(rawPkg || '').trim();
+    if (!clean) return '';
+    return ANDROID_FRIENDLY_PACKAGES[clean.toLowerCase()] || clean;
+  };
+
+  const executeServerVixoraTool = async (
+    rawName: string,
+    args: Record<string, any>,
+    source: 'chat' | 'voice'
+  ): Promise<Record<string, any>> => {
+    const name = String(rawName || '').trim();
+    if (PLAYWRIGHT_TOOL_NAMES.has(name)) {
+      await setBrowserEngine('playwright');
+      const res = await runPlaywrightToolWithLiveStream(name, args || {}, source);
+      const compact = { ...res };
+      if (typeof compact.dataUrl === 'string' && compact.dataUrl.length > 300) {
+        compact.dataUrl = `[screenshot ${compact.mimeType || 'image'}, ${compact.byteLength || 0} bytes]`;
+      }
+      return compact;
+    }
+
+    if (name === 'askUserVerification') {
+      const answer = await requestAndroidVerification({
+        question: String(args.question || 'Please verify whether Vixora should continue.'),
+        context: typeof args.context === 'string' ? args.context : undefined,
+        options: Array.isArray(args.options) ? args.options : undefined,
+        source
+      });
+      return { ok: true, approved: answer.approved, reply: answer.reply };
+    }
+
+    if (name === 'controlAndroidDevice') {
+      const action = String(args.action || 'status').trim();
+      if (action === 'status' || action === 'open_setup') {
+        return { ok: true, android: getAndroidBridgeStatus(), tasks: listAndroidTasks().slice(0, 8) };
+      }
+      if (action === 'emergency_stop') {
+        const sent = triggerAndroidEmergencyStop(true);
+        return { ok: true, emergencyStop: true, delivered: sent };
+      }
+      if (action === 'resume') {
+        const sent = triggerAndroidEmergencyStop(false);
+        return { ok: true, emergencyStop: false, delivered: sent };
+      }
+      if (action === 'vision_analyze') {
+        const analysis = await analyzeAndroidScreenWithVision(
+          typeof args.prompt === 'string' ? args.prompt : undefined,
+          args.showTags !== false
+        );
+        return { ok: true, ...analysis };
+      }
+      if (action === 'list_tasks') {
+        return { ok: true, tasks: listAndroidTasks().slice(0, 15) };
+      }
+      if (action === 'create_task') {
+        const goal = String(args.taskGoal || args.prompt || args.text || '').trim();
+        const task = createAndroidTask(goal, {
+          createdBy: source,
+          scheduledFor: typeof args.scheduledFor === 'string' ? args.scheduledFor : undefined,
+          delayMinutes: typeof args.delayMinutes === 'number' ? args.delayMinutes : undefined,
+          startImmediately: true
+        });
+        return {
+          ok: true,
+          task,
+          mode: task.scheduledFor ? 'scheduled' : 'real_time'
+        };
+      }
+      if (action === 'pause_task' || action === 'resume_task' || action === 'stop_task' || action === 'delete_task') {
+        const mapped = action.replace('_task', '') as 'pause' | 'resume' | 'stop' | 'delete';
+        const task = controlAndroidTask(String(args.taskId || ''), mapped);
+        return { ok: true, task, action: mapped };
+      }
+
+      if (!ANDROID_ALLOWED_COMMANDS.has(action)) {
+        return { ok: false, error: `Unsupported Android action "${action}".` };
+      }
+      const params: Record<string, any> = { ...args };
+      delete params.action;
+      if (action === 'open_app' && params.packageName) {
+        params.packageName = resolveAndroidPackage(params.packageName);
+      }
+      if (action === 'edit_field' && args.editMode) {
+        params.mode = args.editMode;
+      }
+      if (action === 'find_elements' && args.query && !params.text) {
+        params.text = args.query;
+      }
+      if (typeof args.tag === 'number') {
+        params.tag = args.tag;
+      }
+      const res = await sendAndroidCommand(action, params, 15000, source);
+      return { ok: true, result: res };
+    }
+
+    if (name === 'recallLastConversation') {
+      const chatSessions = listServerChatSessions();
+      const snapshot = getLastConversationSnapshot(chatSessions);
+      const query = String(args.query || '').trim().toLowerCase();
+      const recent = listRecentConversationTurns({ limit: Math.min(20, Number(args.limit) || 12) });
+      const filtered = query
+        ? recent.filter((t) => t.text.toLowerCase().includes(query))
+        : recent;
+      return {
+        ok: true,
+        lastSessionTitle: snapshot.lastSessionTitle,
+        turns: filtered.slice(-12).map((t) => ({ role: t.role, channel: t.channel, text: t.text }))
+      };
+    }
+
+    if (name === 'manageStructuredMemory') {
+      const action = String(args.action || 'list').toLowerCase();
+      if (action === 'delete' && args.id) {
+        return { ok: deleteStructuredMemory(String(args.id)) };
+      }
+      if (action === 'search' || action === 'recall') {
+        const query = String(args.query || args.content || '');
+        return { ok: true, memories: recallRelevantMemories(query, 8, args.category) };
+      }
+      if (action === 'save' || action === 'remember' || action === 'upsert') {
+        const entry = upsertStructuredMemory({
+          category: String(args.category || 'general'),
+          title: String(args.title || 'Mobile Note'),
+          content: String(args.content || args.query || ''),
+          tags: Array.isArray(args.tags) ? args.tags : ['mobile'],
+          source: source === 'voice' ? 'voice' : 'chat'
+        });
+        return { ok: true, memory: entry };
+      }
+      return { ok: true, memories: listStructuredMemories({ limit: 12 }) };
+    }
+
+    if (name === 'manageMcpServers') {
+      const action = String(args.action || 'list').toLowerCase();
+      if (action === 'list') {
+        return { ok: true, servers: listMcpServers(false).map((s) => ({ id: s.id, name: s.name, url: s.url, tools: (s.discoveredTools || []).map((t) => t.name) })) };
+      }
+      if (action === 'discover' && args.serverIdOrName) {
+        const srv = getMcpServer(String(args.serverIdOrName));
+        if (!srv) return { ok: false, error: 'MCP server not found.' };
+        const updated = await discoverAndUpdateMcpServer(srv.id);
+        return { ok: true, server: updated };
+      }
+      if (action === 'call' && args.serverIdOrName && args.toolName) {
+        const srv = getMcpServer(String(args.serverIdOrName));
+        if (!srv) return { ok: false, error: 'MCP server not found.' };
+        let parsedArgs: Record<string, any> = {};
+        if (typeof args.argumentsJson === 'string' && args.argumentsJson.trim()) {
+          parsedArgs = JSON.parse(args.argumentsJson);
+        } else if (args.arguments && typeof args.arguments === 'object') {
+          parsedArgs = args.arguments;
+        }
+        const out = await callMcpTool({ serverIdOrName: srv.id, toolName: String(args.toolName), arguments: parsedArgs });
+        return { ok: true, output: out };
+      }
+      return { ok: true, servers: listMcpServers(false) };
+    }
+
+    if (name === 'manageCustomModels') {
+      const action = String(args.action || 'list').toLowerCase();
+      if (action === 'invoke' && (args.idOrSlug || args.name) && args.prompt) {
+        const out = await invokeCustomModel({
+          idOrSlug: String(args.idOrSlug || args.name),
+          prompt: String(args.prompt)
+        });
+        return { ok: true, output: out };
+      }
+      return {
+        ok: true,
+        models: listCustomModels(false).slice(0, 12).map((m) => ({ id: m.id, name: m.name, domain: m.domain, published: m.isPublished }))
+      };
+    }
+
+    if (name === 'controlUserBrowser') {
+      const action = String(args.action || 'status');
+      if (action === 'status') return { ok: true, browser: getBrowserAgentStatus().playwright };
+      if (action === 'navigate' && args.url) {
+        return await sendBrowserCommand('navigate', { url: String(args.url) });
+      }
+      if (action === 'list_tabs') {
+        return await sendBrowserCommand('list_tabs', {});
+      }
+      if (action === 'get_page') {
+        return await sendBrowserCommand('get_page', {});
+      }
+      return { ok: true, info: getBrowserAgentStatus().playwright };
+    }
+
+    return { ok: false, error: `Tool "${name}" is not available in server-only mobile mode.` };
+  };
+
+  const ANDROID_CHAT_TOOLS = [
+    {
+      type: 'function' as const,
+      name: 'controlAndroidDevice',
+      description:
+        'Execute real-time actions on the user’s connected Android phone: inspect/tag screen, Vision analysis, move visual cursor, tap (#tag or text), scroll, swipe, edit non-sensitive fields (replace/append/clear), open apps/URLs, mobile Chrome control, create real-time tasks (or schedule ONLY when the user explicitly specified a time/delay), manage tasks, or Emergency STOP.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'status',
+              'device_info',
+              'inspect_screen',
+              'vision_analyze',
+              'tag_screen',
+              'clear_tags',
+              'cursor_move',
+              'cursor_hide',
+              'get_screen_text',
+              'find_elements',
+              'tap',
+              'tap_coordinates',
+              'swipe',
+              'scroll',
+              'input_text',
+              'edit_field',
+              'press_back',
+              'press_home',
+              'open_recents',
+              'open_app',
+              'open_url',
+              'chrome_navigate',
+              'chrome_get_page',
+              'chrome_scroll',
+              'chrome_click',
+              'chrome_input',
+              'create_task',
+              'list_tasks',
+              'pause_task',
+              'resume_task',
+              'stop_task',
+              'delete_task',
+              'emergency_stop',
+              'resume'
+            ]
+          },
+          text: { type: 'string' },
+          editMode: { type: 'string', enum: ['replace', 'append', 'clear'] },
+          tag: { type: 'number' },
+          label: { type: 'string' },
+          prompt: { type: 'string' },
+          showTags: { type: 'boolean' },
+          taskGoal: { type: 'string' },
+          scheduledFor: {
+            type: 'string',
+            description: 'ONLY set this ISO timestamp if the user explicitly specified a future date/time. Leave empty for immediate real-time execution.'
+          },
+          delayMinutes: {
+            type: 'number',
+            description: 'ONLY set if the user explicitly asked to run in X minutes/hours. Omit to execute immediately.'
+          },
+          taskId: { type: 'string' },
+          direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          packageName: { type: 'string' },
+          url: { type: 'string' }
+        },
+        required: ['action']
+      }
+    },
+    {
+      type: 'function' as const,
+      name: 'askUserVerification',
+      description:
+        'Ask the user directly on their Android app for real-time verification/confirmation or clarification and wait for their reply before continuing.',
+      parameters: {
+        type: 'object',
+        properties: {
+          question: { type: 'string' },
+          context: { type: 'string' },
+          options: { type: 'array', items: { type: 'string' } }
+        },
+        required: ['question']
+      }
+    },
+    {
+      type: 'function' as const,
+      name: 'manageStructuredMemory',
+      description: 'Search, recall, save, or delete durable user memories.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'search', 'save', 'delete'] },
+          title: { type: 'string' },
+          content: { type: 'string' },
+          query: { type: 'string' },
+          category: { type: 'string' },
+          id: { type: 'string' }
+        },
+        required: ['action']
+      }
+    },
+    {
+      type: 'function' as const,
+      name: 'recallLastConversation',
+      description: 'Recall recent text chat or live voice turns for continuity.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          limit: { type: 'number' }
+        }
+      }
+    },
+    {
+      type: 'function' as const,
+      name: 'manageMcpServers',
+      description: 'List, discover, or invoke external MCP server tools.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'discover', 'call'] },
+          serverIdOrName: { type: 'string' },
+          toolName: { type: 'string' },
+          argumentsJson: { type: 'string' }
+        },
+        required: ['action']
+      }
+    },
+    {
+      type: 'function' as const,
+      name: 'manageCustomModels',
+      description: 'List or invoke the user’s custom trained AI models.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'invoke'] },
+          idOrSlug: { type: 'string' },
+          prompt: { type: 'string' }
+        },
+        required: ['action']
+      }
+    }
+  ];
+
+  const runAndroidChatTurn = async (input: {
+    text: string;
+    channel?: 'chat' | 'voice';
+    sendStatus: (statusText: string) => void;
+  }): Promise<string> => {
+    const cleanText = String(input.text || '').trim();
+    if (!cleanText) return '';
+
+    appendAndroidChatMessage({
+      role: 'user',
+      text: cleanText,
+      channel: input.channel || 'chat'
+    });
+    recordConversationTurn({
+      channel: input.channel === 'voice' ? 'voice' : 'chat',
+      role: 'user',
+      text: cleanText,
+      sessionId: 'android_mobile_chat',
+      sessionTitle: 'Vixora Mobile Chat',
+      agentId: 'vixora_mobile'
+    });
+
+    const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+    if (!apiKey) {
+      const errMsg = 'GEMINI_API_KEY is not configured on the server.';
+      appendAndroidChatMessage({ role: 'assistant', text: errMsg, channel: 'chat', actionBadge: 'Server Config' });
+      input.sendStatus('');
+      return errMsg;
+    }
+
+    input.sendStatus('Thinking...');
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+    });
+
+    const storedMemories = listStructuredMemories({ limit: 12 });
+    const mcpSummary = formatMcpServersForPrompt();
+    const androidStatus = getAndroidBridgeStatus();
+    const recentChat = listAndroidChatMessages()
+      .slice(-12)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Vixora'}: ${m.text}`)
+      .join('\n');
+
+    const systemInstruction = `You are Vixora (Visora AI), running natively inside the user's Android Mobile Bridge app.
+Current server time (ISO): ${new Date().toISOString()}
+Phone bridge status: ${androidStatus.connected ? `CONNECTED (${androidStatus.label || androidStatus.model || 'Android'}, Accessibility: ${androidStatus.accessibilityEnabled ? 'ON' : 'OFF'}, Emergency Stop: ${androidStatus.emergencyStop ? 'ACTIVE' : 'OFF'}, Screen: ${androidStatus.lastScreen?.packageName || 'idle'})` : 'OFFLINE'}
+Connected MCP Servers: ${mcpSummary}
+Relevant Memories: ${formatMemoriesForPrompt(storedMemories)}
+
+REAL-TIME EXECUTION & SCHEDULING RULES (CRITICAL):
+- Execute single actions immediately in real time using 'controlAndroidDevice' (tap, edit_field, vision_analyze, tag_screen, open_app, open_url, scroll, chrome_*).
+- For multi-step goals, call 'controlAndroidDevice' with action='create_task' and taskGoal. It runs IMMEDIATELY in real time by default!
+- NEVER schedule a task unless the user EXPLICITLY tells you a future time or delay (e.g., "at 3:30 PM", "tomorrow at 9am", "in 10 minutes"). Only then pass 'scheduledFor' (ISO-8601) or 'delayMinutes'.
+- If an action needs user confirmation, preference, or clarification, call 'askUserVerification' so the user can verify directly on the mobile app in real time!
+- Banking, wallet, password, OTP, and PIN inputs are strictly protected and blocked.
+- Reply warmly, concisely, and naturally without asterisks (*).`;
+
+    try {
+      const historyInput: any[] = [
+        {
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text: `Recent mobile conversation:\n${recentChat}\n\nLatest user message:\n${cleanText}`
+            }
+          ]
+        }
+      ];
+
+      let lastActionBadge: string | null = null;
+      let finalReply = '';
+
+      for (let round = 0; round < 5; round++) {
+        const interaction: any = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: historyInput,
+          system_instruction: systemInstruction,
+          tools: ANDROID_CHAT_TOOLS,
+          generation_config: { thinking_level: 'low' },
+          store: false
+        });
+
+        const steps: any[] = Array.isArray(interaction.steps) ? interaction.steps : [];
+        const fnCalls = steps.filter((s) => s.type === 'function_call');
+        if (fnCalls.length === 0) {
+          finalReply = (interaction.output_text || '').trim();
+          break;
+        }
+
+        const resultSteps: any[] = [];
+        for (const call of fnCalls) {
+          const callName = String(call.name || '');
+          const callArgs = (call.arguments || {}) as Record<string, any>;
+          const label = callName === 'controlAndroidDevice' ? `Android: ${callArgs.action || 'action'}` : callName;
+          lastActionBadge = label;
+          input.sendStatus(`Running ${label}...`);
+          let out: Record<string, any>;
+          try {
+            out = await executeServerVixoraTool(callName, callArgs, 'chat');
+          } catch (toolErr: any) {
+            out = { ok: false, error: toolErr?.message || 'Action failed.' };
+          }
+          resultSteps.push({
+            type: 'function_result',
+            call_id: call.id,
+            name: callName,
+            result: JSON.stringify(out).slice(0, 6000)
+          });
+        }
+
+        historyInput.push(...steps, ...resultSteps);
+      }
+
+      if (!finalReply) {
+        finalReply = lastActionBadge ? `Done — ran ${lastActionBadge}.` : 'I am ready whenever you need me!';
+      }
+
+      appendAndroidChatMessage({
+        role: 'assistant',
+        text: finalReply,
+        channel: input.channel || 'chat',
+        actionBadge: lastActionBadge
+      });
+      recordConversationTurn({
+        channel: input.channel === 'voice' ? 'voice' : 'chat',
+        role: 'model',
+        text: finalReply,
+        sessionId: 'android_mobile_chat',
+        sessionTitle: 'Vixora Mobile Chat',
+        agentId: 'vixora_mobile'
+      });
+      input.sendStatus('');
+      return finalReply;
+    } catch (err: any) {
+      const msg = err?.message || 'Could not reach Vixora right now.';
+      appendAndroidChatMessage({ role: 'assistant', text: msg, channel: 'chat', actionBadge: 'Error' });
+      input.sendStatus('');
+      return msg;
+    }
+  };
+
+  setAndroidChatHandler(async (input) => {
+    await runAndroidChatTurn(input);
+  });
 
   httpServer.on('upgrade', (request, socket, head) => {
     try {
@@ -3637,7 +4225,22 @@ Return JSON in this EXACT schema:
     }
   });
 
-  liveWss.on('connection', (clientWs: WebSocket) => {
+  liveWss.on('connection', (clientWs: WebSocket, request: http.IncomingMessage) => {
+    const reqUrl = new URL(request.url || '/ws/live', 'http://127.0.0.1');
+    const authHeader = String(request.headers.authorization || '').trim();
+    const bearerToken = /^Bearer\s+/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+    const isAndroidLiveClient =
+      reqUrl.searchParams.get('client') === 'android' ||
+      Boolean(bearerToken && verifyPairedAndroidToken(bearerToken));
+    const verifiedAndroidDevice = bearerToken ? verifyPairedAndroidToken(bearerToken) : null;
+    if (reqUrl.searchParams.get('client') === 'android' && !verifiedAndroidDevice) {
+      try {
+        clientWs.send(JSON.stringify({ type: 'error', message: 'Unauthorized Android pairing token for Live Voice.' }));
+        clientWs.close(4001, 'Unauthorized Android pairing token');
+      } catch {}
+      return;
+    }
+
     let liveSession: any = null;
     let isClosing = false;
     let isStarting = false;
@@ -3661,6 +4264,9 @@ Return JSON in this EXACT schema:
           agentId: 'vixora_voice',
           mergeWithPrevious: true
         });
+        if (isAndroidLiveClient) {
+          appendAndroidChatMessage({ role: 'user', text: cleaned, channel: 'voice', actionBadge: 'Voice' });
+        }
       }
       if ((!roleToFlush || roleToFlush === 'model') && currentModelTurnBuf.trim()) {
         const cleaned = currentModelTurnBuf.replace(/\s+/g, ' ').trim();
@@ -3675,6 +4281,9 @@ Return JSON in this EXACT schema:
           agentId: 'vixora_voice',
           mergeWithPrevious: true
         });
+        if (isAndroidLiveClient) {
+          appendAndroidChatMessage({ role: 'assistant', text: cleaned, channel: 'voice', actionBadge: 'Live Voice' });
+        }
       }
     };
 
@@ -3871,54 +4480,107 @@ When the live session connects, speak FIRST! Greet ${userFullName} warmly in you
                     }
                   }
                   if (message.toolCall?.functionCalls?.length) {
-                    const browserCalls = message.toolCall.functionCalls.filter((fc: any) =>
-                      PLAYWRIGHT_TOOL_NAMES.has(String(fc.name || ''))
-                    );
-                    const clientCalls = message.toolCall.functionCalls.filter(
-                      (fc: any) => !PLAYWRIGHT_TOOL_NAMES.has(String(fc.name || ''))
-                    );
-
-                    if (browserCalls.length > 0 && liveSession) {
-                      // Auto-navigate user to /browser so they watch the live browser actions on screen
-                      sendToClient({
-                        type: 'tool_call',
-                        functionCalls: [{ id: `nav_brw_${Date.now()}`, name: 'navigateToTab', args: { tab: 'browser' } }]
-                      });
+                    const allCalls = message.toolCall.functionCalls;
+                    if (isAndroidLiveClient && liveSession) {
                       (async () => {
                         const functionResponses: any[] = [];
-                        for (const fc of browserCalls) {
+                        for (const fc of allCalls) {
+                          const callName = String(fc.name || '');
+                          const callArgs = (fc.args || {}) as Record<string, any>;
+                          sendToClient({
+                            type: 'tool_event',
+                            name: callName,
+                            status: 'running',
+                            summary: callName === 'controlAndroidDevice' ? `Running ${callArgs.action || 'action'}...` : `Running ${callName}...`
+                          });
+                          notifyAndroidLiveEvent({
+                            type: 'chat_status',
+                            text: `Voice: ${callName === 'controlAndroidDevice' ? callArgs.action || 'device action' : callName}`,
+                            busy: true
+                          });
                           try {
-                            await setBrowserEngine('playwright');
-                            const res = await runPlaywrightToolWithLiveStream(
-                              String(fc.name || ''),
-                              (fc.args || {}) as Record<string, any>,
-                              'voice'
-                            );
-                            const compact = { ...res };
-                            if (typeof compact.dataUrl === 'string' && compact.dataUrl.length > 300) {
-                              compact.dataUrl = `[screenshot ${compact.mimeType || 'image'}, ${compact.byteLength || 0} bytes]`;
-                            }
+                            const out = await executeServerVixoraTool(callName, callArgs, 'voice');
+                            sendToClient({
+                              type: 'tool_event',
+                              name: callName,
+                              status: out.ok === false ? 'error' : 'ok',
+                              summary: out.ok === false ? String(out.error || 'Action failed') : `${callName} completed`
+                            });
                             functionResponses.push({
                               id: fc.id,
-                              name: fc.name,
-                              response: { output: JSON.stringify(compact).slice(0, 6000) }
+                              name: callName,
+                              response: { output: JSON.stringify(out).slice(0, 6000) }
                             });
                           } catch (err: any) {
+                            sendToClient({
+                              type: 'tool_event',
+                              name: callName,
+                              status: 'error',
+                              summary: err?.message || 'Tool failed.'
+                            });
                             functionResponses.push({
                               id: fc.id,
-                              name: fc.name,
-                              response: { output: JSON.stringify({ ok: false, error: err?.message || 'Browser tool failed.' }) }
+                              name: callName,
+                              response: { output: JSON.stringify({ ok: false, error: err?.message || 'Tool failed.' }) }
                             });
+                          } finally {
+                            notifyAndroidLiveEvent({ type: 'chat_status', text: '', busy: false });
                           }
                         }
                         try {
                           liveSession.sendToolResponse({ functionResponses });
                         } catch {}
                       })();
-                    }
+                    } else {
+                      const browserCalls = allCalls.filter((fc: any) =>
+                        PLAYWRIGHT_TOOL_NAMES.has(String(fc.name || ''))
+                      );
+                      const clientCalls = allCalls.filter(
+                        (fc: any) => !PLAYWRIGHT_TOOL_NAMES.has(String(fc.name || ''))
+                      );
 
-                    if (clientCalls.length > 0) {
-                      sendToClient({ type: 'tool_call', functionCalls: clientCalls });
+                      if (browserCalls.length > 0 && liveSession) {
+                        // Auto-navigate user to /browser so they watch the live browser actions on screen
+                        sendToClient({
+                          type: 'tool_call',
+                          functionCalls: [{ id: `nav_brw_${Date.now()}`, name: 'navigateToTab', args: { tab: 'browser' } }]
+                        });
+                        (async () => {
+                          const functionResponses: any[] = [];
+                          for (const fc of browserCalls) {
+                            try {
+                              await setBrowserEngine('playwright');
+                              const res = await runPlaywrightToolWithLiveStream(
+                                String(fc.name || ''),
+                                (fc.args || {}) as Record<string, any>,
+                                'voice'
+                              );
+                              const compact = { ...res };
+                              if (typeof compact.dataUrl === 'string' && compact.dataUrl.length > 300) {
+                                compact.dataUrl = `[screenshot ${compact.mimeType || 'image'}, ${compact.byteLength || 0} bytes]`;
+                              }
+                              functionResponses.push({
+                                id: fc.id,
+                                name: fc.name,
+                                response: { output: JSON.stringify(compact).slice(0, 6000) }
+                              });
+                            } catch (err: any) {
+                              functionResponses.push({
+                                id: fc.id,
+                                name: fc.name,
+                                response: { output: JSON.stringify({ ok: false, error: err?.message || 'Browser tool failed.' }) }
+                              });
+                            }
+                          }
+                          try {
+                            liveSession.sendToolResponse({ functionResponses });
+                          } catch {}
+                        })();
+                      }
+
+                      if (clientCalls.length > 0) {
+                        sendToClient({ type: 'tool_call', functionCalls: clientCalls });
+                      }
                     }
                   }
                 },

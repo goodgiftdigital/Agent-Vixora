@@ -7,9 +7,11 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import com.goodgift.agentbridge.BuildConfig
+import com.goodgift.agentbridge.model.AndroidChatMessage
 import com.goodgift.agentbridge.model.AndroidTaskItem
 import com.goodgift.agentbridge.model.ConnectionState
 import com.goodgift.agentbridge.model.PairedCredentials
+import com.goodgift.agentbridge.model.PendingAndroidVerification
 import com.goodgift.agentbridge.safety.SafetyPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +50,12 @@ class BridgeClient(
     private val onHeartbeatAck: () -> Unit,
     private val onConnectedReady: () -> Unit,
     private val onTasksSync: (List<AndroidTaskItem>) -> Unit = {},
-    private val onVisionResult: (Boolean, String) -> Unit = { _, _ -> }
+    private val onVisionResult: (Boolean, String) -> Unit = { _, _ -> },
+    private val onChatSync: (List<AndroidChatMessage>) -> Unit = {},
+    private val onChatMessage: (AndroidChatMessage) -> Unit = {},
+    private val onChatStatus: (Boolean, String) -> Unit = { _, _ -> },
+    private val onVerificationRequest: (PendingAndroidVerification) -> Unit = {},
+    private val onVerificationCleared: (String) -> Unit = {}
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -213,6 +220,20 @@ class BridgeClient(
             "connected" -> onConnectedReady()
             "emergency_stop" -> onEmergencyStopSignal(json.optBoolean("active", true))
             "tasks_sync" -> onTasksSync(BridgeProtocol.parseTasksSync(json))
+            "chat_sync" -> onChatSync(BridgeProtocol.parseChatSync(json))
+            "chat_message" -> {
+                BridgeProtocol.parseChatMessage(json)?.let { onChatMessage(it) }
+            }
+            "chat_status" -> {
+                val (busy, text) = BridgeProtocol.parseChatStatus(json)
+                onChatStatus(busy, text)
+            }
+            "verification_request" -> {
+                BridgeProtocol.parseVerificationRequest(json)?.let { onVerificationRequest(it) }
+            }
+            "verification_cleared" -> {
+                onVerificationCleared(json.optString("verificationId"))
+            }
             "vision_result" -> {
                 val (ok, text) = BridgeProtocol.parseVisionResult(json)
                 onVisionResult(ok, text)

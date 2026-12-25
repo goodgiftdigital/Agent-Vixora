@@ -63,4 +63,39 @@ class PairingLinkParserTest {
         )
         assertFalse(blocked.allowed)
     }
+
+    @Test
+    fun buildsLiveVoiceWebSocketUrl() {
+        assertEquals(
+            "wss://agentvixora.ai.studio/ws/live?client=android",
+            com.goodgift.agentbridge.bridge.BridgeProtocol.toLiveVoiceWebSocketUrl("https://agentvixora.ai.studio/")
+        )
+    }
+
+    @Test
+    fun parsesChatSyncVerificationAndScheduledTasks() {
+        val chatJson = org.json.JSONObject(
+            """{"type":"chat_sync","messages":[{"id":"m1","role":"assistant","text":"Hi there!","channel":"voice","actionBadge":"Live Voice"}]}"""
+        )
+        val messages = com.goodgift.agentbridge.bridge.BridgeProtocol.parseChatSync(chatJson)
+        assertEquals(1, messages.size)
+        assertEquals("voice", messages[0].channel)
+        assertEquals("Live Voice", messages[0].actionBadge)
+
+        val verJson = org.json.JSONObject(
+            """{"type":"verification_request","verification":{"id":"v1","question":"Send this reply?","options":["Send","Cancel"],"source":"task"}}"""
+        )
+        val verification = com.goodgift.agentbridge.bridge.BridgeProtocol.parseVerificationRequest(verJson)
+        assertNotNull(verification)
+        assertEquals("v1", verification!!.id)
+        assertEquals(2, verification.options.size)
+
+        val taskJson = org.json.JSONObject(
+            """{"type":"tasks_sync","tasks":[{"id":"t1","goal":"Check email","status":"scheduled","scheduledFor":"2026-12-25T10:00:00.000Z","steps":[]}]}"""
+        )
+        val tasks = com.goodgift.agentbridge.bridge.BridgeProtocol.parseTasksSync(taskJson)
+        assertEquals(1, tasks.size)
+        assertEquals("scheduled", tasks[0].status)
+        assertEquals("2026-12-25T10:00:00.000Z", tasks[0].scheduledFor)
+    }
 }

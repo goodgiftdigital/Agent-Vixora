@@ -1,8 +1,10 @@
 package com.goodgift.agentbridge.bridge
 
+import com.goodgift.agentbridge.model.AndroidChatMessage
 import com.goodgift.agentbridge.model.AndroidTaskItem
 import com.goodgift.agentbridge.model.AndroidTaskStep
 import com.goodgift.agentbridge.model.CommandExecutionResult
+import com.goodgift.agentbridge.model.PendingAndroidVerification
 import com.goodgift.agentbridge.model.ScreenSnapshotMeta
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,7 +19,7 @@ data class IncomingAgentCommand(
 )
 
 /**
- * Builds and parses JSON messages matching the existing /ws/browser protocol.
+ * Builds and parses JSON messages matching the existing /ws/browser and /ws/live protocols.
  */
 object BridgeProtocol {
 
@@ -26,6 +28,13 @@ object BridgeProtocol {
         val wsScheme = if (trimmed.startsWith("https://", ignoreCase = true)) "wss://" else "ws://"
         val withoutScheme = trimmed.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
         return "$wsScheme$withoutScheme/ws/browser?role=android"
+    }
+
+    fun toLiveVoiceWebSocketUrl(serverOrigin: String): String {
+        val trimmed = serverOrigin.trim().trimEnd('/')
+        val wsScheme = if (trimmed.startsWith("https://", ignoreCase = true)) "wss://" else "ws://"
+        val withoutScheme = trimmed.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+        return "$wsScheme$withoutScheme/ws/live?client=android"
     }
 
     fun parseCommand(json: JSONObject): IncomingAgentCommand? {
@@ -75,6 +84,7 @@ object BridgeProtocol {
                     createdAt = obj.optString("createdAt", ""),
                     updatedAt = obj.optString("updatedAt", ""),
                     lastSummary = obj.optString("lastSummary", ""),
+                    scheduledFor = obj.optString("scheduledFor").takeIf { it.isNotBlank() && it != "null" },
                     error = obj.optString("error").takeIf { it.isNotBlank() && it != "null" },
                     steps = steps,
                     maxSteps = obj.optInt("maxSteps", 8)
@@ -82,6 +92,65 @@ object BridgeProtocol {
             )
         }
         return items
+    }
+
+    private fun parseChatMessageObject(obj: JSONObject?): AndroidChatMessage? {
+        if (obj == null) return null
+        val id = obj.optString("id").trim()
+        val text = obj.optString("text").trim()
+        if (id.isEmpty() || text.isEmpty()) return null
+        return AndroidChatMessage(
+            id = id,
+            role = obj.optString("role", "assistant").ifBlank { "assistant" },
+            text = text,
+            channel = obj.optString("channel", "chat").ifBlank { "chat" },
+            actionBadge = obj.optString("actionBadge").takeIf { it.isNotBlank() && it != "null" },
+            taskId = obj.optString("taskId").takeIf { it.isNotBlank() && it != "null" },
+            timestamp = obj.optString("timestamp", "")
+        )
+    }
+
+    fun parseChatSync(json: JSONObject): List<AndroidChatMessage> {
+        val arr = json.optJSONArray("messages") ?: return emptyList()
+        val list = mutableListOf<AndroidChatMessage>()
+        for (i in 0 until arr.length()) {
+            parseChatMessageObject(arr.optJSONObject(i))?.let { list.add(it) }
+        }
+        return list
+    }
+
+    fun parseChatMessage(json: JSONObject): AndroidChatMessage? {
+        return parseChatMessageObject(json.optJSONObject("message"))
+    }
+
+    fun parseChatStatus(json: JSONObject): Pair<Boolean, String> {
+        val busy = json.optBoolean("busy", false)
+        val text = json.optString("text", "")
+        return busy to text
+    }
+
+    fun parseVerificationRequest(json: JSONObject): PendingAndroidVerification? {
+        val obj = json.optJSONObject("verification") ?: return null
+        val id = obj.optString("id").trim()
+        val question = obj.optString("question").trim()
+        if (id.isEmpty() || question.isEmpty()) return null
+        val optionsArr = obj.optJSONArray("options")
+        val options = mutableListOf<String>()
+        if (optionsArr != null) {
+            for (i in 0 until optionsArr.length()) {
+                val opt = optionsArr.optString(i).trim()
+                if (opt.isNotEmpty()) options.add(opt)
+            }
+        }
+        return PendingAndroidVerification(
+            id = id,
+            taskId = obj.optString("taskId").takeIf { it.isNotBlank() && it != "null" },
+            question = question,
+            context = obj.optString("context").takeIf { it.isNotBlank() && it != "null" },
+            options = if (options.isNotEmpty()) options else listOf("Approve & Continue", "Cancel"),
+            createdAt = obj.optString("createdAt", ""),
+            source = obj.optString("source", "task").ifBlank { "task" }
+        )
     }
 
     fun parseVisionResult(json: JSONObject): Pair<Boolean, String> {
@@ -175,13 +244,48 @@ object BridgeProtocol {
         }.toString()
     }
 
-    fun buildCreateTask(goal: String, maxSteps: Int = 8, startImmediately: Boolean = true): String {
+    fun buildCreateTask(
+        goal: String,
+        maxSteps: Int = 8,
+        startImmediately: Boolean = true,
+        scheduledFor: String? = null,
+        delayMinutes: Int? = null
+    ): String {
         return JSONObject().apply {
             put("type", "create_task")
             put("goal", goal.trim().take(500))
             put("maxSteps", maxSteps.coerceIn(1, 15))
             put("startImmediately", startImmediately)
+            if (!scheduledFor.isNullOrBlank()) put("scheduledFor", scheduledFor.trim())
+            if (delayMinutes != null && delayMinutes > 0) put("delayMinutes", delayMinutes)
             put("createdBy", "android_app")
+        }.toString()
+    }
+
+    fun buildChatMessage(text: String, channel: String = "chat"): String {
+        return JSONObject().apply {
+            put("type", "chat_message")
+            put("text", text.trim().take(2000))
+            put("channel", channel)
+        }.toString()
+    }
+
+    fun buildChatClear(): String {
+        return JSONObject().apply {
+            put("type", "chat_clear")
+        }.toString()
+    }
+
+    fun buildVerificationResponse(
+        verificationId: String,
+        approved: Boolean,
+        reply: String = ""
+    ): String {
+        return JSONObject().apply {
+            put("type", "verification_response")
+            put("verificationId", verificationId)
+            put("approved", approved)
+            put("reply", reply.trim().take(400))
         }.toString()
     }
 

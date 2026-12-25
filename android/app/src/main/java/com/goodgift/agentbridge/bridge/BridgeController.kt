@@ -12,17 +12,22 @@ import com.goodgift.agentbridge.accessibility.GgdAccessibilityService
 import com.goodgift.agentbridge.capture.ScreenCaptureManager
 import com.goodgift.agentbridge.model.ActivityEntry
 import com.goodgift.agentbridge.model.ActivityStatus
+import com.goodgift.agentbridge.model.AndroidChatMessage
 import com.goodgift.agentbridge.model.BridgeSettings
 import com.goodgift.agentbridge.model.BridgeUiState
 import com.goodgift.agentbridge.model.CommandExecutionResult
 import com.goodgift.agentbridge.model.ConnectionState
 import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
+import com.goodgift.agentbridge.model.LiveVoiceState
+import com.goodgift.agentbridge.model.LiveVoiceStatus
+import com.goodgift.agentbridge.model.LiveVoiceToolEvent
 import com.goodgift.agentbridge.model.PairedCredentials
 import com.goodgift.agentbridge.model.ScreenSnapshotMeta
 import com.goodgift.agentbridge.safety.DuplicateCommandGuard
 import com.goodgift.agentbridge.safety.SafetyPolicy
 import com.goodgift.agentbridge.security.SecureCredentialStore
 import com.goodgift.agentbridge.service.BridgeForegroundService
+import com.goodgift.agentbridge.voice.VixoraLiveVoiceClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +49,7 @@ object BridgeController {
     private lateinit var appContext: Context
     private lateinit var store: SecureCredentialStore
     private lateinit var client: BridgeClient
+    private lateinit var liveVoiceClient: VixoraLiveVoiceClient
     lateinit var screenCaptureManager: ScreenCaptureManager
         private set
 
@@ -119,6 +125,99 @@ object BridgeController {
                     if (ok) summary.take(180) else "Vision failed: $summary",
                     if (ok) ActivityStatus.OK else ActivityStatus.ERROR
                 )
+            },
+            onChatSync = { messages ->
+                _uiState.update { it.copy(chatMessages = messages) }
+            },
+            onChatMessage = { msg ->
+                _uiState.update { state ->
+                    val existing = state.chatMessages.any { it.id == msg.id }
+                    val updated = if (existing) {
+                        state.chatMessages.map { if (it.id == msg.id) msg else it }
+                    } else {
+                        (state.chatMessages + msg).takeLast(100)
+                    }
+                    state.copy(
+                        chatMessages = updated,
+                        chatBusy = if (msg.role == "assistant") false else state.chatBusy,
+                        chatStatusText = if (msg.role == "assistant") "" else state.chatStatusText
+                    )
+                }
+            },
+            onChatStatus = { busy, text ->
+                _uiState.update { it.copy(chatBusy = busy, chatStatusText = text) }
+            },
+            onVerificationRequest = { verification ->
+                _uiState.update { it.copy(pendingVerification = verification) }
+                logActivity("verification", "Vixora requested verification: ${verification.question.take(120)}", ActivityStatus.INFO)
+            },
+            onVerificationCleared = { verificationId ->
+                _uiState.update { state ->
+                    if (verificationId.isBlank() || state.pendingVerification?.id == verificationId) {
+                        state.copy(pendingVerification = null)
+                    } else {
+                        state
+                    }
+                }
+            }
+        )
+
+        liveVoiceClient = VixoraLiveVoiceClient(
+            context = appContext,
+            scope = scope,
+            onStatusChange = { status, err ->
+                _uiState.update { state ->
+                    state.copy(
+                        liveVoice = state.liveVoice.copy(
+                            status = status,
+                            lastError = err,
+                            isAssistantSpeaking = if (status == LiveVoiceStatus.IDLE || status == LiveVoiceStatus.ERROR) false else state.liveVoice.isAssistantSpeaking
+                        )
+                    )
+                }
+                if (status == LiveVoiceStatus.LIVE) {
+                    logActivity("live_voice", "Vixora Live Voice connected.", ActivityStatus.OK)
+                } else if (status == LiveVoiceStatus.ERROR && !err.isNullOrBlank()) {
+                    logActivity("live_voice", err, ActivityStatus.ERROR)
+                }
+            },
+            onUserTranscript = { chunk ->
+                _uiState.update { state ->
+                    val nextText = (state.liveVoice.userTranscript + " " + chunk).trim().takeLast(320)
+                    state.copy(liveVoice = state.liveVoice.copy(userTranscript = nextText))
+                }
+            },
+            onAssistantTranscript = { chunk ->
+                _uiState.update { state ->
+                    val nextText = (state.liveVoice.assistantTranscript + " " + chunk).trim().takeLast(420)
+                    state.copy(liveVoice = state.liveVoice.copy(assistantTranscript = nextText))
+                }
+            },
+            onToolEvent = { name, status, summary ->
+                val evt = LiveVoiceToolEvent(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    status = status,
+                    summary = summary
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        liveVoice = state.liveVoice.copy(
+                            toolEvents = (listOf(evt) + state.liveVoice.toolEvents).take(12)
+                        )
+                    )
+                }
+                logActivity("voice_tool", "$name: $summary", if (status == "error") ActivityStatus.ERROR else ActivityStatus.INFO)
+            },
+            onInterrupted = {
+                _uiState.update { state ->
+                    state.copy(liveVoice = state.liveVoice.copy(isAssistantSpeaking = false))
+                }
+            },
+            onSpeakingChanged = { speaking ->
+                _uiState.update { state ->
+                    state.copy(liveVoice = state.liveVoice.copy(isAssistantSpeaking = speaking))
+                }
             }
         )
 
@@ -152,6 +251,7 @@ object BridgeController {
                 settings = savedSettings,
                 accessibilityEnabled = isAccessibilityServiceEnabled(appContext),
                 notificationPermissionGranted = isNotificationPermissionGranted(appContext),
+                recordAudioPermissionGranted = isRecordAudioPermissionGranted(appContext),
                 batteryOptimizationIgnored = isBatteryOptimizationIgnored(appContext),
                 networkType = client.readNetworkType(),
                 batteryLevel = client.readBatteryLevel()
@@ -169,6 +269,7 @@ object BridgeController {
             it.copy(
                 accessibilityEnabled = isAccessibilityServiceEnabled(appContext),
                 notificationPermissionGranted = isNotificationPermissionGranted(appContext),
+                recordAudioPermissionGranted = isRecordAudioPermissionGranted(appContext),
                 batteryOptimizationIgnored = isBatteryOptimizationIgnored(appContext),
                 batteryLevel = client.readBatteryLevel(),
                 networkType = client.readNetworkType()
@@ -248,15 +349,157 @@ object BridgeController {
         _uiState.update { it.copy(autoPairBanner = null) }
     }
 
-    fun createTask(goal: String, maxSteps: Int = 8) {
+    fun createTask(
+        goal: String,
+        maxSteps: Int = 8,
+        scheduledFor: String? = null,
+        delayMinutes: Int? = null
+    ) {
         val clean = goal.trim()
         if (clean.isEmpty()) return
-        val sent = client.sendJson(BridgeProtocol.buildCreateTask(clean, maxSteps, startImmediately = true))
+        val hasSchedule = !scheduledFor.isNullOrBlank() || (delayMinutes != null && delayMinutes > 0)
+        val sent = client.sendJson(
+            BridgeProtocol.buildCreateTask(
+                goal = clean,
+                maxSteps = maxSteps,
+                startImmediately = !hasSchedule,
+                scheduledFor = scheduledFor,
+                delayMinutes = delayMinutes
+            )
+        )
         logActivity(
             "create_task",
-            if (sent) "Sent task to Vixora: ${clean.take(100)}" else "Cannot create task while offline.",
+            if (sent) {
+                if (hasSchedule) "Scheduled task with Vixora: ${clean.take(100)}"
+                else "Started real-time task: ${clean.take(100)}"
+            } else {
+                "Cannot create task while offline."
+            },
             if (sent) ActivityStatus.OK else ActivityStatus.ERROR
         )
+    }
+
+    fun sendChatMessage(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        _uiState.update { it.copy(chatBusy = true, chatStatusText = "Sending to Vixora...") }
+        val sent = client.sendJson(BridgeProtocol.buildChatMessage(clean, channel = "chat"))
+        if (!sent) {
+            val offlineMsg = AndroidChatMessage(
+                id = "local_${UUID.randomUUID()}",
+                role = "system",
+                text = "Phone is offline. Connect to Vixora first to chat and run real-time tasks.",
+                channel = "chat"
+            )
+            _uiState.update { state ->
+                state.copy(
+                    chatBusy = false,
+                    chatStatusText = "",
+                    chatMessages = (state.chatMessages + offlineMsg).takeLast(100)
+                )
+            }
+            return
+        }
+        logActivity("chat_message", "Sent: ${clean.take(100)}", ActivityStatus.INFO)
+    }
+
+    fun clearChatHistory() {
+        _uiState.update { it.copy(chatMessages = emptyList(), chatBusy = false, chatStatusText = "") }
+        client.sendJson(BridgeProtocol.buildChatClear())
+    }
+
+    fun respondToVerification(verificationId: String, approved: Boolean, reply: String = "") {
+        if (verificationId.isBlank()) return
+        val cleanReply = reply.trim().ifBlank { if (approved) "Approved" else "Cancelled" }
+        _uiState.update { it.copy(pendingVerification = null) }
+        val sent = client.sendJson(
+            BridgeProtocol.buildVerificationResponse(verificationId, approved, cleanReply)
+        )
+        logActivity(
+            "verification_response",
+            if (sent) "${if (approved) "Approved" else "Declined"}: ${cleanReply.take(80)}" else "Failed to send verification response (offline).",
+            if (sent) ActivityStatus.OK else ActivityStatus.ERROR
+        )
+    }
+
+    fun startLiveVoice(voiceName: String? = null) {
+        if (!initialized) return
+        val creds = activeCreds
+        if (creds == null) {
+            _uiState.update { state ->
+                state.copy(
+                    liveVoice = state.liveVoice.copy(
+                        status = LiveVoiceStatus.ERROR,
+                        lastError = "Pair this phone with Vixora first to start Live Voice."
+                    )
+                )
+            }
+            return
+        }
+        if (_uiState.value.emergencyStopActive) {
+            _uiState.update { state ->
+                state.copy(
+                    liveVoice = state.liveVoice.copy(
+                        status = LiveVoiceStatus.ERROR,
+                        lastError = "Emergency STOP is active. Resume first to start Live Voice."
+                    )
+                )
+            }
+            return
+        }
+        val granted = isRecordAudioPermissionGranted(appContext)
+        val chosenVoice = voiceName?.ifBlank { null } ?: _uiState.value.liveVoice.voiceName
+        _uiState.update { state ->
+            state.copy(
+                recordAudioPermissionGranted = granted,
+                liveVoice = state.liveVoice.copy(
+                    voiceName = chosenVoice,
+                    isMuted = false,
+                    userTranscript = "",
+                    assistantTranscript = "",
+                    lastError = if (!granted) "Microphone permission required for Live Voice." else null,
+                    toolEvents = emptyList()
+                )
+            )
+        }
+        if (!granted) return
+        liveVoiceClient.setMuted(false)
+        liveVoiceClient.setSpeakerphone(_uiState.value.liveVoice.speakerOn)
+        liveVoiceClient.start(
+            creds = creds,
+            userFullName = _uiState.value.deviceLabel.ifBlank { "Creator" },
+            voiceName = chosenVoice
+        )
+    }
+
+    fun stopLiveVoice() {
+        if (!initialized) return
+        liveVoiceClient.stop()
+    }
+
+    fun toggleLiveVoiceMute() {
+        if (!initialized) return
+        val next = !_uiState.value.liveVoice.isMuted
+        liveVoiceClient.setMuted(next)
+        _uiState.update { state ->
+            state.copy(liveVoice = state.liveVoice.copy(isMuted = next))
+        }
+    }
+
+    fun toggleLiveVoiceSpeaker() {
+        if (!initialized) return
+        val next = !_uiState.value.liveVoice.speakerOn
+        liveVoiceClient.setSpeakerphone(next)
+        _uiState.update { state ->
+            state.copy(liveVoice = state.liveVoice.copy(speakerOn = next))
+        }
+    }
+
+    fun selectLiveVoiceName(voiceName: String) {
+        if (voiceName.isBlank()) return
+        _uiState.update { state ->
+            state.copy(liveVoice = state.liveVoice.copy(voiceName = voiceName))
+        }
     }
 
     fun controlTask(taskId: String, action: String) {
@@ -318,11 +561,12 @@ object BridgeController {
     }
 
     fun disconnectBridge() {
+        stopLiveVoice()
         screenCaptureManager.stop()
         GgdAccessibilityService.instance?.clearOverlays()
         client.disconnectGracefully()
         BridgeForegroundService.stop(appContext)
-        _uiState.update { it.copy(foregroundServiceRunning = false) }
+        _uiState.update { it.copy(foregroundServiceRunning = false, chatBusy = false, chatStatusText = "") }
         logActivity("disconnected", "Disconnected from agent server.", ActivityStatus.INFO)
     }
 
@@ -338,6 +582,11 @@ object BridgeController {
                 lastError = null,
                 lastScreen = null,
                 tasks = emptyList(),
+                chatMessages = emptyList(),
+                chatBusy = false,
+                chatStatusText = "",
+                pendingVerification = null,
+                liveVoice = LiveVoiceState(),
                 lastVisionSummary = null,
                 emergencyStopActive = false,
                 connectionState = ConnectionState.DISCONNECTED
@@ -348,12 +597,14 @@ object BridgeController {
 
     fun setEmergencyStop(active: Boolean, fromRemote: Boolean = false) {
         if (active) {
+            stopLiveVoice()
             screenCaptureManager.stop()
             GgdAccessibilityService.instance?.clearOverlays()
         }
         _uiState.update {
             it.copy(
                 emergencyStopActive = active,
+                pendingVerification = if (active) null else it.pendingVerification,
                 connectionState = if (active) ConnectionState.EMERGENCY_STOPPED else {
                     if (it.foregroundServiceRunning) ConnectionState.CONNECTED else it.connectionState
                 }
@@ -546,5 +797,12 @@ object BridgeController {
     private fun isBatteryOptimizationIgnored(context: Context): Boolean {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    private fun isRecordAudioPermissionGranted(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
     }
 }

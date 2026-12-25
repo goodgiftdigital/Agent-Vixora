@@ -16,6 +16,19 @@ enum class ActivityStatus {
     ERROR
 }
 
+enum class LiveVoiceStatus {
+    IDLE,
+    CONNECTING,
+    LIVE,
+    ERROR
+}
+
+enum class AgentSubTab(val label: String) {
+    CHAT("Chat"),
+    VOICE("Voice"),
+    TASKS("Tasks")
+}
+
 data class PairedCredentials(
     val serverUrl: String,
     val token: String,
@@ -66,9 +79,50 @@ data class AndroidTaskItem(
     val createdAt: String = "",
     val updatedAt: String = "",
     val lastSummary: String = "",
+    val scheduledFor: String? = null,
     val error: String? = null,
     val steps: List<AndroidTaskStep> = emptyList(),
     val maxSteps: Int = 8
+)
+
+data class AndroidChatMessage(
+    val id: String,
+    val role: String,
+    val text: String,
+    val channel: String = "chat",
+    val actionBadge: String? = null,
+    val taskId: String? = null,
+    val timestamp: String = ""
+)
+
+data class PendingAndroidVerification(
+    val id: String,
+    val taskId: String? = null,
+    val question: String,
+    val context: String? = null,
+    val options: List<String> = listOf("Approve & Continue", "Cancel"),
+    val createdAt: String = "",
+    val source: String = "task"
+)
+
+data class LiveVoiceToolEvent(
+    val id: String,
+    val name: String,
+    val status: String,
+    val summary: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class LiveVoiceState(
+    val status: LiveVoiceStatus = LiveVoiceStatus.IDLE,
+    val isMuted: Boolean = false,
+    val speakerOn: Boolean = true,
+    val isAssistantSpeaking: Boolean = false,
+    val userTranscript: String = "",
+    val assistantTranscript: String = "",
+    val lastError: String? = null,
+    val toolEvents: List<LiveVoiceToolEvent> = emptyList(),
+    val voiceName: String = "Kore"
 )
 
 const val DEFAULT_VIXORA_AGENT_URL = "https://agentvixora.ai.studio"
@@ -82,6 +136,7 @@ data class BridgeUiState(
     val deviceLabel: String = "",
     val accessibilityEnabled: Boolean = false,
     val notificationPermissionGranted: Boolean = false,
+    val recordAudioPermissionGranted: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val foregroundServiceRunning: Boolean = false,
     val screenCaptureActive: Boolean = false,
@@ -95,6 +150,11 @@ data class BridgeUiState(
     val settings: BridgeSettings = BridgeSettings(),
     val activityLog: List<ActivityEntry> = emptyList(),
     val tasks: List<AndroidTaskItem> = emptyList(),
+    val chatMessages: List<AndroidChatMessage> = emptyList(),
+    val chatBusy: Boolean = false,
+    val chatStatusText: String = "",
+    val pendingVerification: PendingAndroidVerification? = null,
+    val liveVoice: LiveVoiceState = LiveVoiceState(),
     val lastVisionSummary: String? = null,
     val isVisionRunning: Boolean = false,
     val isPairingInProgress: Boolean = false,

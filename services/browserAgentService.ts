@@ -56,17 +56,48 @@ export interface AndroidTaskStep {
   timestamp: string;
 }
 
+export type AndroidTaskStatus =
+  | 'scheduled'
+  | 'queued'
+  | 'running'
+  | 'awaiting_verification'
+  | 'paused'
+  | 'completed'
+  | 'stopped'
+  | 'failed';
+
 export interface AndroidDeviceTask {
   id: string;
   goal: string;
-  status: 'queued' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed';
+  status: AndroidTaskStatus;
   createdBy: 'web' | 'android_app' | 'voice' | 'chat';
   createdAt: string;
   updatedAt: string;
   lastSummary: string;
+  scheduledFor?: string | null;
   error?: string | null;
   maxSteps: number;
   steps: AndroidTaskStep[];
+}
+
+export interface AndroidChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  channel?: 'chat' | 'voice' | 'task';
+  actionBadge?: string | null;
+  taskId?: string | null;
+  timestamp: string;
+}
+
+export interface PendingAndroidVerification {
+  id: string;
+  taskId?: string | null;
+  question: string;
+  context?: string | null;
+  options: string[];
+  createdAt: string;
+  source: 'task' | 'chat' | 'voice';
 }
 
 export const ANDROID_ALLOWED_COMMANDS = new Set([
@@ -186,6 +217,7 @@ interface PersistedBrowserState {
   extensionEnabled: boolean;
   logs: BrowserActionLogEntry[];
   androidTasks: AndroidDeviceTask[];
+  androidChatHistory: AndroidChatMessage[];
 }
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -203,9 +235,13 @@ function loadPersistedState(): PersistedBrowserState {
       const loadedTasks: AndroidDeviceTask[] = Array.isArray(parsed.androidTasks)
         ? parsed.androidTasks.slice(0, 40).map((t: AndroidDeviceTask) => ({
             ...t,
-            status: t.status === 'running' ? 'paused' : t.status,
+            status: t.status === 'running' || t.status === 'awaiting_verification' ? 'paused' : t.status,
+            scheduledFor: typeof t.scheduledFor === 'string' ? t.scheduledFor : null,
             steps: Array.isArray(t.steps) ? t.steps : []
           }))
+        : [];
+      const loadedChat: AndroidChatMessage[] = Array.isArray(parsed.androidChatHistory)
+        ? parsed.androidChatHistory.slice(-100)
         : [];
       return {
         tokenHashes: Array.isArray(parsed.tokenHashes) ? parsed.tokenHashes : [],
@@ -213,7 +249,8 @@ function loadPersistedState(): PersistedBrowserState {
         activeEngine: engine,
         extensionEnabled: typeof parsed.extensionEnabled === 'boolean' ? parsed.extensionEnabled : engine === 'extension',
         logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 120) : [],
-        androidTasks: loadedTasks
+        androidTasks: loadedTasks,
+        androidChatHistory: loadedChat
       };
     }
   } catch {}
@@ -223,7 +260,8 @@ function loadPersistedState(): PersistedBrowserState {
     activeEngine: 'playwright',
     extensionEnabled: false,
     logs: [],
-    androidTasks: []
+    androidTasks: [],
+    androidChatHistory: []
   };
 }
 
@@ -276,11 +314,27 @@ const pendingApprovals = new Map<
   string,
   { info: PendingBrowserApproval; resolve: (approved: boolean) => void; timer: NodeJS.Timeout }
 >();
+const pendingAndroidVerifications = new Map<
+  string,
+  {
+    info: PendingAndroidVerification;
+    resolve: (answer: { approved: boolean; reply: string }) => void;
+    timer: NodeJS.Timeout;
+  }
+>();
 let activeTask: BrowserTaskRun | null = null;
 let stopTaskRequested = false;
 let runningAndroidTaskId: string | null = null;
 const pausedAndroidTaskIds = new Set<string>();
 const stoppedAndroidTaskIds = new Set<string>();
+let androidSchedulerTimer: NodeJS.Timeout | null = null;
+let androidChatHandler:
+  | ((input: {
+      text: string;
+      channel?: 'chat' | 'voice';
+      sendStatus: (statusText: string) => void;
+    }) => Promise<void>)
+  | null = null;
 
 let playwrightLive: PlaywrightLiveState = {
   running: false,
@@ -378,6 +432,158 @@ export function listAndroidTasks(): AndroidDeviceTask[] {
   }));
 }
 
+export function listAndroidChatMessages(): AndroidChatMessage[] {
+  return (state.androidChatHistory || []).slice(-100);
+}
+
+export function getPendingAndroidVerification(): PendingAndroidVerification | null {
+  const first = Array.from(pendingAndroidVerifications.values())[0];
+  return first ? first.info : null;
+}
+
+export function verifyPairedAndroidToken(
+  rawToken: string
+): { id: string; label: string; deviceType: PairedDeviceType } | null {
+  const record = findTokenRecord(rawToken);
+  if (!record || record.deviceType !== 'android') return null;
+  return {
+    id: record.id,
+    label: record.label,
+    deviceType: record.deviceType
+  };
+}
+
+export function setAndroidChatHandler(
+  handler: (input: {
+    text: string;
+    channel?: 'chat' | 'voice';
+    sendStatus: (statusText: string) => void;
+  }) => Promise<void>
+): void {
+  androidChatHandler = handler;
+}
+
+export function appendAndroidChatMessage(input: {
+  role: AndroidChatMessage['role'];
+  text: string;
+  channel?: AndroidChatMessage['channel'];
+  actionBadge?: string | null;
+  taskId?: string | null;
+}): AndroidChatMessage {
+  const msg: AndroidChatMessage = {
+    id: `achat_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+    role: input.role,
+    text: String(input.text || '').trim().slice(0, 4000),
+    channel: input.channel || 'chat',
+    actionBadge: input.actionBadge ? cleanMetaString(input.actionBadge, 64) : null,
+    taskId: input.taskId || null,
+    timestamp: new Date().toISOString()
+  };
+  state.androidChatHistory = [...(state.androidChatHistory || []), msg].slice(-100);
+  persistState();
+  safeJsonSend(androidSocket, { type: 'chat_message', message: msg });
+  broadcastDashboard({ type: 'android_chat', message: msg, messages: listAndroidChatMessages() });
+  return msg;
+}
+
+export function clearAndroidChatHistory(): void {
+  state.androidChatHistory = [];
+  persistState();
+  safeJsonSend(androidSocket, { type: 'chat_sync', messages: [] });
+  broadcastDashboard({ type: 'android_chat', messages: [] });
+}
+
+export function sendAndroidChatStatus(statusText: string): void {
+  safeJsonSend(androidSocket, {
+    type: 'chat_status',
+    text: cleanMetaString(statusText, 120) || '',
+    busy: Boolean(statusText)
+  });
+}
+
+export function notifyAndroidLiveEvent(payload: Record<string, any>): void {
+  safeJsonSend(androidSocket, payload);
+}
+
+export function requestAndroidVerification(input: {
+  taskId?: string | null;
+  question: string;
+  context?: string | null;
+  options?: string[];
+  source?: 'task' | 'chat' | 'voice';
+  timeoutMs?: number;
+}): Promise<{ approved: boolean; reply: string }> {
+  const cleanQuestion = String(input.question || '').trim().slice(0, 400);
+  const options =
+    Array.isArray(input.options) && input.options.length > 0
+      ? input.options.map((o) => String(o || '').trim().slice(0, 48)).filter(Boolean).slice(0, 4)
+      : ['Approve & Continue', 'Cancel'];
+
+  // Supersede any stale verification request cleanly
+  for (const [oldId, entry] of pendingAndroidVerifications.entries()) {
+    clearTimeout(entry.timer);
+    pendingAndroidVerifications.delete(oldId);
+    entry.resolve({ approved: false, reply: 'Replaced by a newer verification prompt.' });
+  }
+
+  const info: PendingAndroidVerification = {
+    id: `aver_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+    taskId: input.taskId || null,
+    question: cleanQuestion || 'Please verify whether Vixora should continue with this action.',
+    context: input.context ? String(input.context).trim().slice(0, 300) : null,
+    options,
+    createdAt: new Date().toISOString(),
+    source: input.source || 'task'
+  };
+
+  safeJsonSend(androidSocket, { type: 'verification_request', verification: info });
+  broadcastDashboard({ type: 'android_verification', verification: info });
+  appendAndroidChatMessage({
+    role: 'assistant',
+    text: info.context ? `${info.question}\n${info.context}` : info.question,
+    channel: info.source === 'voice' ? 'voice' : info.source === 'task' ? 'task' : 'chat',
+    actionBadge: 'Needs Verification',
+    taskId: info.taskId
+  });
+
+  const timeoutMs = Math.max(15_000, Math.min(300_000, Number(input.timeoutMs) || 180_000));
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingAndroidVerifications.delete(info.id);
+      safeJsonSend(androidSocket, { type: 'verification_cleared', verificationId: info.id });
+      broadcastDashboard({ type: 'android_verification', verification: null });
+      resolve({ approved: false, reply: 'Verification timed out with no response.' });
+    }, timeoutMs);
+    pendingAndroidVerifications.set(info.id, { info, resolve, timer });
+  });
+}
+
+export function resolveAndroidVerification(
+  verificationId: string,
+  approved: boolean,
+  reply?: string
+): boolean {
+  const entry = pendingAndroidVerifications.get(verificationId) || Array.from(pendingAndroidVerifications.values())[0];
+  if (!entry) return false;
+  const targetId = entry.info.id;
+  clearTimeout(entry.timer);
+  pendingAndroidVerifications.delete(targetId);
+
+  const cleanReply = String(reply || '').trim().slice(0, 400) || (approved ? 'Approved' : 'Cancelled');
+  safeJsonSend(androidSocket, { type: 'verification_cleared', verificationId: targetId });
+  broadcastDashboard({ type: 'android_verification', verification: null });
+  appendAndroidChatMessage({
+    role: 'user',
+    text: cleanReply,
+    channel: entry.info.source === 'voice' ? 'voice' : 'chat',
+    actionBadge: approved ? 'Verified' : 'Declined',
+    taskId: entry.info.taskId
+  });
+
+  entry.resolve({ approved, reply: cleanReply });
+  return true;
+}
+
 export function buildAndroidPairUri(serverUrl: string, code: string, label?: string): string {
   const safeBase = (serverUrl || 'https://agentvixora.ai.studio').trim().replace(/\/+$/, '');
   const params = new URLSearchParams({ server: safeBase, code: String(code || '').trim() });
@@ -413,6 +619,8 @@ export function getBrowserAgentStatus() {
     })),
     android: getAndroidBridgeStatus(),
     androidTasks: listAndroidTasks(),
+    androidChat: listAndroidChatMessages(),
+    pendingAndroidVerification: getPendingAndroidVerification(),
     pairingCode: validCode ? validCode.code : null,
     pairingCodeExpiresAt: validCode ? new Date(validCode.expiresAt).toISOString() : null,
     confirmMode: state.confirmMode,
@@ -751,6 +959,17 @@ function handleAndroidWsConnection(ws: WebSocket, request: IncomingMessage, reqU
     type: 'tasks_sync',
     tasks: listAndroidTasks()
   });
+  safeJsonSend(ws, {
+    type: 'chat_sync',
+    messages: listAndroidChatMessages()
+  });
+  const existingVerification = getPendingAndroidVerification();
+  if (existingVerification) {
+    safeJsonSend(ws, {
+      type: 'verification_request',
+      verification: existingVerification
+    });
+  }
   appendLog({
     action: 'android_connected',
     detail: `Android bridge "${record.label}" connected.`,
@@ -888,12 +1107,48 @@ function handleAndroidWsConnection(ws: WebSocket, request: IncomingMessage, reqU
           createAndroidTask(goal, {
             maxSteps: Number(msg.maxSteps) || 8,
             createdBy: 'android_app',
+            scheduledFor: typeof msg.scheduledFor === 'string' ? msg.scheduledFor : undefined,
+            delayMinutes: typeof msg.delayMinutes === 'number' ? msg.delayMinutes : undefined,
             startImmediately: msg.startImmediately !== false
           });
         } catch (err: any) {
           appendLog({ action: 'android_task_error', detail: err?.message || 'Could not create task.', status: 'error', source: 'android' });
         }
       }
+      return;
+    }
+
+    if (msg.type === 'chat_message') {
+      const text = String(msg.text || '').trim().slice(0, 2000);
+      if (text) {
+        if (androidChatHandler) {
+          void androidChatHandler({
+            text,
+            channel: msg.channel === 'voice' ? 'voice' : 'chat',
+            sendStatus: (statusText) => sendAndroidChatStatus(statusText)
+          });
+        } else {
+          appendAndroidChatMessage({ role: 'user', text, channel: 'chat' });
+          appendAndroidChatMessage({
+            role: 'assistant',
+            text: 'Vixora chat service is initializing. Please try again in a moment.',
+            channel: 'chat'
+          });
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'chat_clear') {
+      clearAndroidChatHistory();
+      return;
+    }
+
+    if (msg.type === 'verification_response') {
+      const verificationId = cleanMetaString(msg.verificationId, 80);
+      const approved = Boolean(msg.approved);
+      const reply = typeof msg.reply === 'string' ? msg.reply : '';
+      resolveAndroidVerification(verificationId, approved, reply);
       return;
     }
 
@@ -989,6 +1244,13 @@ export function triggerAndroidEmergencyStop(active = true): boolean {
     if (runningAndroidTaskId) {
       stoppedAndroidTaskIds.add(runningAndroidTaskId);
     }
+    for (const [vid, entry] of pendingAndroidVerifications.entries()) {
+      clearTimeout(entry.timer);
+      pendingAndroidVerifications.delete(vid);
+      safeJsonSend(androidSocket, { type: 'verification_cleared', verificationId: vid });
+      entry.resolve({ approved: false, reply: 'Emergency STOP activated.' });
+    }
+    broadcastDashboard({ type: 'android_verification', verification: null });
     rejectPendingAndroidCommands('Emergency STOP triggered by user.');
   }
   if (androidSocket && androidSocket.readyState === WebSocket.OPEN) {
@@ -1132,23 +1394,77 @@ Respond concisely in plain text with:
   };
 }
 
+function resolveScheduledIso(scheduledFor?: string | null, delayMinutes?: number): string | null {
+  const now = Date.now();
+  if (typeof delayMinutes === 'number' && Number.isFinite(delayMinutes) && delayMinutes > 0) {
+    const capped = Math.min(delayMinutes, 30 * 24 * 60);
+    return new Date(now + Math.round(capped * 60_000)).toISOString();
+  }
+  if (typeof scheduledFor === 'string' && scheduledFor.trim()) {
+    const parsed = Date.parse(scheduledFor.trim());
+    if (Number.isFinite(parsed) && parsed > now + 5_000) {
+      const maxFuture = now + 30 * 24 * 60 * 60 * 1000;
+      return new Date(Math.min(parsed, maxFuture)).toISOString();
+    }
+  }
+  return null;
+}
+
+function ensureAndroidTaskScheduler(): void {
+  if (androidSchedulerTimer) return;
+  androidSchedulerTimer = setInterval(() => {
+    if (runningAndroidTaskId) return;
+    if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) return;
+    if (androidMeta?.emergencyStop) return;
+
+    const now = Date.now();
+    const dueTask = (state.androidTasks || []).find(
+      (t) => t.status === 'scheduled' && t.scheduledFor && Date.parse(t.scheduledFor) <= now
+    );
+    if (dueTask) {
+      appendAndroidChatMessage({
+        role: 'assistant',
+        text: `Starting your scheduled task now: "${dueTask.goal}"`,
+        channel: 'task',
+        actionBadge: 'Scheduled Task Started',
+        taskId: dueTask.id
+      });
+      void runAndroidTaskLoop(dueTask.id);
+    }
+  }, 5_000);
+}
+
+// Start lightweight explicit-time scheduler immediately
+ensureAndroidTaskScheduler();
+
 export function createAndroidTask(
   goal: string,
-  options: { maxSteps?: number; createdBy?: AndroidDeviceTask['createdBy']; startImmediately?: boolean } = {}
+  options: {
+    maxSteps?: number;
+    createdBy?: AndroidDeviceTask['createdBy'];
+    scheduledFor?: string | null;
+    delayMinutes?: number;
+    startImmediately?: boolean;
+  } = {}
 ): AndroidDeviceTask {
   const cleanGoal = String(goal || '').trim().slice(0, 500);
   if (!cleanGoal) {
     throw new Error('Please describe the task for your Android phone.');
   }
+  ensureAndroidTaskScheduler();
   const nowIso = new Date().toISOString();
+  const scheduledIso = resolveScheduledIso(options.scheduledFor, options.delayMinutes);
   const task: AndroidDeviceTask = {
     id: `atask_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
     goal: cleanGoal,
-    status: 'queued',
+    status: scheduledIso ? 'scheduled' : 'queued',
     createdBy: options.createdBy || 'web',
     createdAt: nowIso,
     updatedAt: nowIso,
-    lastSummary: 'Queued',
+    lastSummary: scheduledIso
+      ? `Scheduled for ${new Date(scheduledIso).toLocaleString()}`
+      : 'Running in real time...',
+    scheduledFor: scheduledIso,
     error: null,
     maxSteps: Math.max(1, Math.min(15, Number(options.maxSteps) || 8)),
     steps: []
@@ -1156,13 +1472,16 @@ export function createAndroidTask(
   state.androidTasks = [task, ...(state.androidTasks || [])].slice(0, 40);
   syncAndroidTasks();
   appendLog({
-    action: 'android_task_created',
-    detail: cleanGoal.slice(0, 120),
+    action: scheduledIso ? 'android_task_scheduled' : 'android_task_created',
+    detail: scheduledIso
+      ? `[Scheduled ${scheduledIso}] ${cleanGoal.slice(0, 100)}`
+      : cleanGoal.slice(0, 120),
     status: 'info',
     source: task.createdBy === 'voice' ? 'voice' : task.createdBy === 'chat' ? 'chat' : 'android'
   });
 
-  if (options.startImmediately !== false && !runningAndroidTaskId) {
+  // Never schedule by default — execute immediately unless user explicitly requested a future time
+  if (!scheduledIso && options.startImmediately !== false && !runningAndroidTaskId) {
     void runAndroidTaskLoop(task.id);
   }
   return task;
@@ -1391,12 +1710,56 @@ Pick the SINGLE best next Android action as JSON.
       }
 
       const plan = JSON.parse((interaction.output_text || '{}').trim());
-      if (plan.action === 'done' || plan.action === 'ask_user') {
+      if (plan.action === 'done') {
         const msg = cleanMetaString(plan.summary || plan.thought, 260) || 'Task finished.';
-        task.steps.push({ index: step, action: plan.action, summary: msg, status: 'ok', timestamp: new Date().toISOString() });
+        task.steps.push({ index: step, action: 'done', summary: msg, status: 'ok', timestamp: new Date().toISOString() });
         task.status = 'completed';
         task.lastSummary = msg;
+        appendAndroidChatMessage({
+          role: 'assistant',
+          text: `Done: ${msg}`,
+          channel: 'task',
+          actionBadge: 'Task Completed',
+          taskId: task.id
+        });
         break;
+      }
+
+      if (plan.action === 'ask_user') {
+        const question =
+          cleanMetaString(plan.summary || plan.thought, 300) ||
+          'Please verify how you want Vixora to proceed with this task.';
+        task.status = 'awaiting_verification';
+        task.lastSummary = `Waiting for your verification: ${question}`;
+        task.updatedAt = new Date().toISOString();
+        task.steps.push({
+          index: step,
+          action: 'ask_user',
+          summary: question,
+          status: 'ok',
+          timestamp: new Date().toISOString()
+        });
+        syncAndroidTasks();
+
+        const verification = await requestAndroidVerification({
+          taskId: task.id,
+          question,
+          context: `Task: ${task.goal} (Step ${step}/${task.maxSteps})`,
+          options: ['Approve & Continue', 'Skip Step', 'Stop Task'],
+          source: 'task'
+        });
+
+        if (stoppedAndroidTaskIds.has(taskId) || (!verification.approved && /stop|cancel/i.test(verification.reply))) {
+          task.status = 'stopped';
+          task.lastSummary = 'Stopped by user verification.';
+          break;
+        }
+        task.status = 'running';
+        task.lastSummary = `Verified: ${verification.reply}`;
+        task.updatedAt = new Date().toISOString();
+        historySummary.push(`User verification reply: "${verification.reply}" (approved=${verification.approved})`);
+        syncAndroidTasks();
+        continue;
       }
 
       const cmdParams: Record<string, any> = {};

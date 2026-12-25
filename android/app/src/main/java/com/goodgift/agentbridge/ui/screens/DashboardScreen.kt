@@ -15,7 +15,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.StopCircle
@@ -53,7 +55,9 @@ fun DashboardScreen(
     onToggleEmergencyStop: () -> Unit,
     onNavigateToPair: () -> Unit,
     onNavigateToPermissions: () -> Unit,
-    onOpenSetupWizard: () -> Unit = {}
+    onOpenSetupWizard: () -> Unit = {},
+    onOpenChat: () -> Unit = {},
+    onOpenVoice: () -> Unit = {}
 ) {
     val statusColor = when (state.connectionState) {
         ConnectionState.CONNECTED -> GgdSuccess
@@ -251,10 +255,33 @@ fun DashboardScreen(
             ) {
                 Text("Vixora Voice & Chat Control", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "Need step-by-step help pairing or enabling Accessibility on Samsung Galaxy A16 / Android?",
+                    text = "Chat with Vixora to run real-time phone tasks, verify actions, or launch Live Voice directly inside this app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = GgdTextMuted
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onOpenChat,
+                        colors = ButtonDefaults.buttonColors(containerColor = GgdOrange),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Chat", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenVoice,
+                        border = BorderStroke(1.dp, GgdSuccess),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = GgdSuccess, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Live Voice", color = GgdSuccess, fontWeight = FontWeight.Bold)
+                    }
+                }
                 OutlinedButton(
                     onClick = onOpenSetupWizard,
                     border = BorderStroke(1.dp, GgdOrange),

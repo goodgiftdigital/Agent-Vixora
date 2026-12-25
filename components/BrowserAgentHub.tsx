@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Camera,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -12,11 +13,14 @@ import {
   Globe,
   KeyRound,
   Lock,
+  MessageSquare,
+  Mic,
   Monitor,
   Pause,
   Play,
   Power,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -150,14 +154,35 @@ interface AndroidDeviceTaskStep {
 interface AndroidDeviceTaskItem {
   id: string;
   goal: string;
-  status: 'queued' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed';
+  status: 'scheduled' | 'queued' | 'running' | 'awaiting_verification' | 'paused' | 'completed' | 'stopped' | 'failed';
   createdBy: string;
   createdAt: string;
   updatedAt: string;
   lastSummary: string;
+  scheduledFor?: string | null;
   error?: string | null;
   maxSteps: number;
   steps: AndroidDeviceTaskStep[];
+}
+
+interface AndroidChatItem {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  channel?: 'chat' | 'voice' | 'task';
+  actionBadge?: string | null;
+  taskId?: string | null;
+  timestamp: string;
+}
+
+interface PendingAndroidVerificationItem {
+  id: string;
+  taskId?: string | null;
+  question: string;
+  context?: string | null;
+  options: string[];
+  createdAt: string;
+  source: 'task' | 'chat' | 'voice';
 }
 
 const VIXORA_AGENT_PUBLIC_URL = 'https://agentvixora.ai.studio';
@@ -195,6 +220,8 @@ interface BrowserAgentState {
   pairedDevices: PairedDeviceSummary[];
   android: AndroidBridgeStatus;
   androidTasks: AndroidDeviceTaskItem[];
+  androidChat: AndroidChatItem[];
+  pendingAndroidVerification: PendingAndroidVerificationItem | null;
   pairingCode: string | null;
   pairingCodeExpiresAt: string | null;
   confirmMode: 'sensitive' | 'every';
@@ -250,6 +277,8 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
     pairedDevices: [],
     android: DEFAULT_ANDROID_STATE,
     androidTasks: [],
+    androidChat: [],
+    pendingAndroidVerification: null,
     pairingCode: null,
     pairingCodeExpiresAt: null,
     confirmMode: 'sensitive',
@@ -283,6 +312,9 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
   const [editTagInput, setEditTagInput] = useState('');
   const [editTextInput, setEditTextInput] = useState('');
   const [editModeInput, setEditModeInput] = useState<'replace' | 'append' | 'clear'>('replace');
+  const [androidChatInput, setAndroidChatInput] = useState('');
+  const [isSendingAndroidChat, setIsSendingAndroidChat] = useState(false);
+  const [verificationReplyInput, setVerificationReplyInput] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -311,6 +343,8 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
         ? { ...DEFAULT_ANDROID_STATE, ...data.android }
         : DEFAULT_ANDROID_STATE,
       androidTasks: Array.isArray(data.androidTasks) ? data.androidTasks : [],
+      androidChat: Array.isArray(data.androidChat) ? data.androidChat : [],
+      pendingAndroidVerification: data.pendingAndroidVerification || null,
       pairingCode: data.pairingCode || null,
       pairingCodeExpiresAt: data.pairingCodeExpiresAt || null,
       confirmMode: data.confirmMode === 'every' ? 'every' : 'sensitive',
@@ -391,6 +425,20 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
             setStatus((prev) => ({
               ...prev,
               androidTasks: msg.tasks,
+            }));
+          } else if (msg.type === 'android_chat') {
+            if (Array.isArray(msg.messages)) {
+              setStatus((prev) => ({ ...prev, androidChat: msg.messages }));
+            } else if (msg.message) {
+              setStatus((prev) => ({
+                ...prev,
+                androidChat: [...prev.androidChat.filter((m) => m.id !== msg.message.id), msg.message].slice(-100),
+              }));
+            }
+          } else if (msg.type === 'android_verification') {
+            setStatus((prev) => ({
+              ...prev,
+              pendingAndroidVerification: msg.verification || null,
             }));
           } else if (msg.type === 'log' && msg.entry) {
             setStatus((prev) => ({
@@ -627,6 +675,53 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
       const data = await res.json();
       if (Array.isArray(data.tasks)) {
         setStatus((prev) => ({ ...prev, androidTasks: data.tasks }));
+      }
+    } catch {}
+  };
+
+  const handleSendAndroidChat = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = androidChatInput.trim();
+    if (!clean || isSendingAndroidChat) return;
+    setIsSendingAndroidChat(true);
+    setAndroidChatInput('');
+    try {
+      const res = await fetch('/api/browser-agent/android/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean, channel: 'chat' }),
+      });
+      const data = await res.json();
+      if (Array.isArray(data.messages)) {
+        setStatus((prev) => ({ ...prev, androidChat: data.messages }));
+      }
+      if (!res.ok || !data.ok) {
+        setNotice({ type: 'err', text: data?.error || 'Could not send chat message to Vixora.' });
+      }
+    } catch (err: any) {
+      setNotice({ type: 'err', text: err?.message || 'Could not send chat message.' });
+    } finally {
+      setIsSendingAndroidChat(false);
+    }
+  };
+
+  const handleClearAndroidChat = async () => {
+    try {
+      await fetch('/api/browser-agent/android/chat', { method: 'DELETE' });
+      setStatus((prev) => ({ ...prev, androidChat: [] }));
+    } catch {}
+  };
+
+  const handleRespondAndroidVerification = async (verificationId: string, approved: boolean, reply?: string) => {
+    try {
+      const res = await fetch(`/api/browser-agent/android/verification/${encodeURIComponent(verificationId)}/respond`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved, reply: reply || (approved ? 'Approved' : 'Cancelled') }),
+      });
+      if (res.ok) {
+        setVerificationReplyInput('');
+        setStatus((prev) => ({ ...prev, pendingAndroidVerification: null }));
       }
     } catch {}
   };
@@ -1735,12 +1830,26 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
                     <div className="min-w-0">
                       <p className="font-semibold">{t.goal}</p>
                       <p className="text-[10px] opacity-65">{t.lastSummary || t.status} • {t.steps.length} step(s)</p>
+                      {t.status === 'scheduled' && t.scheduledFor && (
+                        <p className="text-[10px] text-sky-400 inline-flex items-center gap-1 mt-0.5">
+                          <Clock className="w-3 h-3" />
+                          Scheduled: {new Date(t.scheduledFor).toLocaleString()}
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#E67E22]/15 text-[#E67E22]">
-                        {t.status}
+                      <span
+                        className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                          t.status === 'awaiting_verification'
+                            ? 'bg-amber-500/20 text-amber-400'
+                            : t.status === 'scheduled'
+                            ? 'bg-sky-500/20 text-sky-400'
+                            : 'bg-[#E67E22]/15 text-[#E67E22]'
+                        }`}
+                      >
+                        {t.status.replace('_', ' ')}
                       </span>
-                      {t.status === 'running' ? (
+                      {t.status === 'running' || t.status === 'awaiting_verification' ? (
                         <>
                           <button
                             type="button"
@@ -1783,6 +1892,124 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
               ))}
             </div>
           )}
+        </div>
+
+        {/* Synced Mobile Chat & Real-Time Verification */}
+        <div className={`p-3.5 rounded-xl border space-y-3 ${subCardBg}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold flex items-center gap-1.5">
+              <MessageSquare className="w-3.5 h-3.5 text-[#E67E22]" />
+              Synced Mobile Chat &amp; Live Voice Transcripts ({status.androidChat.length})
+            </span>
+            {status.androidChat.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearAndroidChat}
+                className="text-[10px] opacity-65 hover:opacity-100 hover:text-red-400 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {status.pendingAndroidVerification && (
+            <div className="p-3 rounded-lg border border-amber-500/50 bg-amber-500/10 space-y-2 text-[11px]">
+              <p className="font-bold text-amber-400 flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Vixora Needs Verification ({status.pendingAndroidVerification.source})
+              </p>
+              <p className="font-semibold">{status.pendingAndroidVerification.question}</p>
+              {status.pendingAndroidVerification.context && (
+                <p className="text-[10px] opacity-75">{status.pendingAndroidVerification.context}</p>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                {status.pendingAndroidVerification.options.map((opt, idx) => {
+                  const isCancel = /cancel|deny|stop|no/i.test(opt);
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => handleRespondAndroidVerification(status.pendingAndroidVerification!.id, !isCancel, opt)}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold cursor-pointer ${
+                        idx === 0 && !isCancel
+                          ? 'bg-[#E67E22] hover:bg-[#cf6d17] text-white'
+                          : isCancel
+                          ? 'border border-red-500/40 text-red-400'
+                          : 'border border-white/20'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={verificationReplyInput}
+                  onChange={(e) => setVerificationReplyInput(e.target.value)}
+                  placeholder="Or type custom reply..."
+                  className={`flex-1 px-2.5 py-1 rounded-md border text-[11px] outline-none ${inputCls}`}
+                />
+                <button
+                  type="button"
+                  disabled={!verificationReplyInput.trim()}
+                  onClick={() => handleRespondAndroidVerification(status.pendingAndroidVerification!.id, true, verificationReplyInput.trim())}
+                  className="px-2.5 py-1 rounded-md bg-[#E67E22] text-white text-[10px] font-bold disabled:opacity-45 cursor-pointer"
+                >
+                  Reply
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {status.androidChat.length === 0 ? (
+              <p className="text-[11px] opacity-60">
+                Messages and Live Voice turns from the Android app appear here in real time.
+              </p>
+            ) : (
+              status.androidChat.slice(-20).map((m) => (
+                <div
+                  key={m.id}
+                  className={`p-2 rounded-lg border text-[11px] ${
+                    m.role === 'user'
+                      ? 'border-[#E67E22]/35 bg-[#E67E22]/10 ml-6'
+                      : 'border-white/10 bg-black/15 mr-6'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 mb-0.5 text-[9px] font-bold uppercase opacity-70">
+                    <span>{m.role === 'user' ? 'User' : m.role === 'system' ? 'System' : 'Vixora'}</span>
+                    {m.channel === 'voice' && (
+                      <span className="inline-flex items-center gap-0.5 text-emerald-400">
+                        <Mic className="w-2.5 h-2.5" /> Voice
+                      </span>
+                    )}
+                    {m.actionBadge && <span className="text-[#E67E22]">• {m.actionBadge}</span>}
+                  </div>
+                  <p className="whitespace-pre-wrap">{m.text}</p>
+                </div>
+              ))
+            )}
+          </div>
+
+          <form onSubmit={handleSendAndroidChat} className="flex gap-2">
+            <input
+              type="text"
+              value={androidChatInput}
+              onChange={(e) => setAndroidChatInput(e.target.value)}
+              placeholder="Send a live chat message to Vixora Android..."
+              className={`flex-1 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+            />
+            <button
+              type="submit"
+              disabled={!androidChatInput.trim() || isSendingAndroidChat}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E67E22] hover:bg-[#cf6d17] text-white text-xs font-bold cursor-pointer disabled:opacity-45"
+            >
+              <Send className="w-3 h-3" />
+              {isSendingAndroidChat ? 'Sending...' : 'Send'}
+            </button>
+          </form>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
