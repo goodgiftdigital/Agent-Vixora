@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.goodgift.agentbridge.model.BridgeUiState
 import com.goodgift.agentbridge.model.ConnectionState
+import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.ui.theme.GgdBorder
 import com.goodgift.agentbridge.ui.theme.GgdDanger
 import com.goodgift.agentbridge.ui.theme.GgdOrange
@@ -51,7 +52,8 @@ fun DashboardScreen(
     onDisconnect: () -> Unit,
     onToggleEmergencyStop: () -> Unit,
     onNavigateToPair: () -> Unit,
-    onNavigateToPermissions: () -> Unit
+    onNavigateToPermissions: () -> Unit,
+    onOpenSetupWizard: () -> Unit = {}
 ) {
     val statusColor = when (state.connectionState) {
         ConnectionState.CONNECTED -> GgdSuccess
@@ -82,7 +84,7 @@ fun DashboardScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Phone execution bridge for your existing Goodgift Digital AI agent.",
+                text = "Connected bridge for ${state.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL }}",
                 style = MaterialTheme.typography.bodySmall,
                 color = GgdTextMuted
             )
@@ -233,6 +235,36 @@ fun DashboardScreen(
                     ) {
                         Text("Open Permissions Setup", color = GgdOrange)
                     }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = GgdSurface),
+            border = BorderStroke(1.dp, GgdOrange.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Vixora Voice & Chat Control", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Need step-by-step help pairing or enabling Accessibility on Samsung Galaxy A16 / Android?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GgdTextMuted
+                )
+                OutlinedButton(
+                    onClick = onOpenSetupWizard,
+                    border = BorderStroke(1.dp, GgdOrange),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (!state.isPaired || !state.accessibilityEnabled) "Launch Setup Wizard" else "Open Setup Guide",
+                        color = GgdOrange,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }

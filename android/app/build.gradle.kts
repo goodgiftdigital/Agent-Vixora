@@ -42,6 +42,7 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "DEFAULT_AGENT_URL", "\"https://agentvixora.ai.studio\"")
         vectorDrawables {
             useSupportLibrary = true
         }

@@ -48,10 +48,13 @@ data class BridgeSettings(
     val heartbeatIntervalSec: Int = 25
 )
 
+const val DEFAULT_VIXORA_AGENT_URL = "https://agentvixora.ai.studio"
+
 data class BridgeUiState(
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val isPaired: Boolean = false,
-    val serverUrl: String = "",
+    val setupWizardCompleted: Boolean = false,
+    val serverUrl: String = DEFAULT_VIXORA_AGENT_URL,
     val deviceId: String = "",
     val deviceLabel: String = "",
     val accessibilityEnabled: Boolean = false,

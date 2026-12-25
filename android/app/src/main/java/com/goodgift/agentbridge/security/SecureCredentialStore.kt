@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.goodgift.agentbridge.model.BridgeSettings
+import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.model.PairedCredentials
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -129,11 +130,21 @@ class SecureCredentialStore(context: Context) {
     }
 
     fun saveLastServerUrl(url: String) {
-        prefs.edit().putString(KEY_LAST_URL, url.trim()).apply()
+        val cleaned = url.trim().trimEnd('/').ifBlank { DEFAULT_VIXORA_AGENT_URL }
+        prefs.edit().putString(KEY_LAST_URL, cleaned).apply()
     }
 
     fun loadLastServerUrl(): String {
-        return prefs.getString(KEY_LAST_URL, "") ?: ""
+        val saved = prefs.getString(KEY_LAST_URL, null)?.trim().orEmpty()
+        return saved.ifBlank { DEFAULT_VIXORA_AGENT_URL }
+    }
+
+    fun saveSetupWizardCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_SETUP_WIZARD_DONE, completed).apply()
+    }
+
+    fun isSetupWizardCompleted(): Boolean {
+        return prefs.getBoolean(KEY_SETUP_WIZARD_DONE, false)
     }
 
     companion object {
@@ -153,5 +164,6 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_CONFIRM_SENSITIVE = "opt_confirm_sensitive"
         private const val KEY_CAPTURE_OPT_IN = "opt_capture_opt_in"
         private const val KEY_HEARTBEAT_SEC = "opt_heartbeat_sec"
+        private const val KEY_SETUP_WIZARD_DONE = "opt_setup_wizard_done"
     }
 }

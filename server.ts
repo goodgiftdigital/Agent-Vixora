@@ -2231,10 +2231,19 @@ Return JSON in this EXACT schema:
       const command = String(req.body?.command || '').trim();
       const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
       const timeoutMs = Number(req.body?.timeoutMs) || 15000;
+      const rawSource = typeof req.body?.source === 'string' ? req.body.source.trim() : 'android';
+      const allowedSources = new Set(['task', 'direct', 'voice', 'chat', 'mcp', 'android']);
+      const source = (allowedSources.has(rawSource) ? rawSource : 'android') as
+        | 'task'
+        | 'direct'
+        | 'voice'
+        | 'chat'
+        | 'mcp'
+        | 'android';
       if (!ANDROID_ALLOWED_COMMANDS.has(command)) {
         return res.status(400).json({ ok: false, error: `Unsupported Android command "${command}".` });
       }
-      const result = await sendAndroidCommand(command, params, timeoutMs, 'android');
+      const result = await sendAndroidCommand(command, params, timeoutMs, source);
       res.json({ ok: true, result });
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Android command failed.' });
@@ -3469,6 +3478,64 @@ Return JSON in this EXACT schema:
         required: ['action']
       }
     },
+    {
+      name: 'controlAndroidDevice',
+      description:
+        'Controls the user’s paired native Android phone (GGD Mobile Bridge with built-in agent URL https://agentvixora.ai.studio) via Android Accessibility APIs. Supports checking status, inspecting the screen, reading visible text, finding elements, tapping buttons/coordinates, scrolling, swiping, entering non-sensitive text, Back/Home/Recents, opening apps, opening URLs, mobile Chrome control, optional consented screen capture frame, Emergency STOP/resume, and opening the pairing setup panel.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            enum: [
+              'status',
+              'open_setup',
+              'device_info',
+              'inspect_screen',
+              'get_screen_text',
+              'find_elements',
+              'tap',
+              'tap_coordinates',
+              'swipe',
+              'scroll',
+              'input_text',
+              'press_back',
+              'press_home',
+              'open_recents',
+              'open_app',
+              'open_url',
+              'chrome_navigate',
+              'chrome_get_page',
+              'chrome_scroll',
+              'chrome_click',
+              'chrome_input',
+              'request_screen_frame',
+              'stop_screen_capture',
+              'emergency_stop',
+              'resume'
+            ]
+          },
+          text: { type: Type.STRING, description: 'Text to tap, find, or enter in a non-sensitive field.' },
+          query: { type: Type.STRING, description: 'Search query for find_elements.' },
+          contentDescription: { type: Type.STRING },
+          resourceId: { type: Type.STRING },
+          index: { type: Type.NUMBER },
+          hint: { type: Type.STRING },
+          submit: { type: Type.BOOLEAN },
+          direction: { type: Type.STRING, enum: ['up', 'down', 'left', 'right'] },
+          x: { type: Type.NUMBER },
+          y: { type: Type.NUMBER },
+          startX: { type: Type.NUMBER },
+          startY: { type: Type.NUMBER },
+          endX: { type: Type.NUMBER },
+          endY: { type: Type.NUMBER },
+          packageName: { type: Type.STRING, description: 'App name (e.g. youtube, chrome, whatsapp, settings) or Android package name.' },
+          url: { type: Type.STRING, description: 'Full http:// or https:// URL.' },
+          maxDepth: { type: Type.NUMBER }
+        },
+        required: ['action']
+      }
+    },
     ...browserToolDeclarations
   ];
 
@@ -3617,6 +3684,7 @@ Return JSON in this EXACT schema:
         const customModels = listCustomModels(false).slice(0, 8);
         const cloudRunApps = listCloudRunApps().slice(0, 6);
         const registeredApps = listRegisteredApps().slice(0, 10);
+        const androidBridge = getAndroidBridgeStatus();
         const envInfo = getCloudRunEnvironmentInfo();
         const clientMemoryNote = typeof msg.memorySummary === 'string' ? msg.memorySummary.slice(0, 1200) : '';
         const hasPreviousConversation = lastConvSnapshot.lastTurns.length > 0 || clientLastConvNote.trim().length > 10;
@@ -3646,10 +3714,11 @@ ALL CONNECTED VIXORA STUDIO CAPABILITIES (100% SYNCED SERVER-SIDE):
 1. Retentive Memory & Learning: Search/recall last conversations ('recallLastConversation'), store/update/delete durable facts across all domains ('manageStructuredMemory', 'learnUserCustomSkill').
 2. Custom MCP Server Integration & Hosted Vixora MCP URL: Connect external custom MCP servers by URL, discover tools, run remote MCP tools, or manage servers ('manageMcpServers'). Vixora also exposes its own built-in custom MCP server at '/mcp' (viewable in the 'mcp' tab) for Claude, ChatGPT, Cursor, and other AI agents.
 3. Paired Chrome Browser Agent ('browser'): Manage ${userFullName}'s real signed-in Chrome tabs, navigate sites, read pages, and execute multi-step tasks via 'controlUserBrowser' (powered by the Vixora Chrome Companion extension paired from /browser).
-4. Lovable Full-Stack App Builder & Unified Registry: Build full-stack web apps with live Express JSON + persistent server DB endpoints using 'buildCloudRunApp', deploy to Vercel via 'deployToVercel' (auto-registered), build in-app widgets via 'createInAppMiniApp'/'manageInAppMiniApps', and list/register/publish/open ANY app (including Vercel-hosted URLs) via 'manageAppRegistry'.
-5. Custom AI Model Studio (/ai-models): Create, train, publish, or invoke custom AI models via 'manageCustomModels'.
-6. Goodgift Digital Agency & Growth: Open Goodgift Agency Hub or craft PR/advertising campaigns with 'manageGoodgiftAgency', generate promo flyers with 'generateFlyerImage', or generate SEO hooks/tags/titles with 'manageContentGrowth'.
-7. Voiceover, Music & Video Studio: Generate voiceover audio ('generateVoiceoverAudio'), switch voices ('changeVoiceoverSettings'), tune music ('changeMusicSettings'), style captions ('changeCaptionStyle'), write/edit scripts ('generateScript', 'editVideoScript'), source/direct/cook videos ('sourceVideo', 'directVideoMotionGraphics', 'configureAndCreateAutopilotVideo', 'createTeacherNgoziLessonVideo'), or switch any screen ('navigateToTab').
+4. Native Android Mobile Bridge ('controlAndroidDevice'): Control ${userFullName}'s paired Android phone (https://agentvixora.ai.studio is built into the Android app with an interactive Setup Wizard). Read the screen, find/tap buttons, scroll, swipe, type into non-sensitive fields, press Back/Home/Recents, open apps, control mobile Chrome, capture an optional consented frame, or trigger Emergency STOP. Banking/wallet/password/OTP actions are blocked by safety policy. If not paired, guide them to the Browser Agent tab → Pair Android and the Android Setup Wizard.
+5. Lovable Full-Stack App Builder & Unified Registry: Build full-stack web apps with live Express JSON + persistent server DB endpoints using 'buildCloudRunApp', deploy to Vercel via 'deployToVercel' (auto-registered), build in-app widgets via 'createInAppMiniApp'/'manageInAppMiniApps', and list/register/publish/open ANY app (including Vercel-hosted URLs) via 'manageAppRegistry'.
+6. Custom AI Model Studio (/ai-models): Create, train, publish, or invoke custom AI models via 'manageCustomModels'.
+7. Goodgift Digital Agency & Growth: Open Goodgift Agency Hub or craft PR/advertising campaigns with 'manageGoodgiftAgency', generate promo flyers with 'generateFlyerImage', or generate SEO hooks/tags/titles with 'manageContentGrowth'.
+8. Voiceover, Music & Video Studio: Generate voiceover audio ('generateVoiceoverAudio'), switch voices ('changeVoiceoverSettings'), tune music ('changeMusicSettings'), style captions ('changeCaptionStyle'), write/edit scripts ('generateScript', 'editVideoScript'), source/direct/cook videos ('sourceVideo', 'directVideoMotionGraphics', 'configureAndCreateAutopilotVideo', 'createTeacherNgoziLessonVideo'), or switch any screen ('navigateToTab').
 
 LAST CONVERSATION & CALL CONTEXT:
 ${conversationRecallBlock}
@@ -3661,6 +3730,7 @@ ${mcpSummaryBlock}
 ACTIVE WORKSPACE CONTEXT:
 - Current Screen: ${activeTab}
 - Runtime: ${envInfo.isCloudRun ? 'Google Cloud Run' : 'Container Server'} (port ${envInfo.port})
+- Android Mobile Bridge: ${androidBridge.connected ? `CONNECTED (${androidBridge.label || androidBridge.model || 'Android'}, Accessibility: ${androidBridge.accessibilityEnabled ? 'ON' : 'OFF'}, Emergency Stop: ${androidBridge.emergencyStop ? 'ACTIVE' : 'OFF'}, Foreground: ${androidBridge.lastScreen?.windowTitle || androidBridge.lastScreen?.packageName || 'idle'})` : 'Offline (pair via Browser Agent → Pair Android; app default URL is https://agentvixora.ai.studio)'}
 - Custom AI Models (${customModels.length}): ${customModels.map(m => `${m.name} [${m.domain}${m.isPublished ? ', published' : ''}]`).join('; ') || 'None yet'}
 - Cloud Run Apps (${cloudRunApps.length}): ${cloudRunApps.map(a => `${a.name} (${a.livePath})`).join('; ') || 'None yet'}
 - Unified Registered Apps (${registeredApps.length}): ${registeredApps.map(a => `${a.name} [${a.provider}] -> ${a.liveUrl}`).join('; ') || 'None yet'}

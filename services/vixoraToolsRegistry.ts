@@ -216,5 +216,19 @@ export const VIXORA_TOOLS_REGISTRY: VixoraToolEntry[] = [
     actionType: 'chat_command',
     suggestedPrompt: 'Learn a new skill: Always make my scripts 30 seconds and fast paced',
     keywords: ['learned skills', 'memory', 'preferences', 'rules', 'brand voice', 'custom skill']
+  },
+  {
+    id: 'tool_android_bridge',
+    name: 'Android Mobile Bridge',
+    shortDescription: 'Connect your Android phone (https://agentvixora.ai.studio built in) for Voice & Chat accessibility control.',
+    fullDescription: 'Pair the native Kotlin Android companion app with the built-in Setup Wizard. Use Vixora Live Voice or Text Chat to inspect your screen, tap buttons, scroll, open apps, control mobile Chrome, and trigger Emergency STOP safely.',
+    category: 'voice',
+    icon: 'fa-mobile-screen-button',
+    gradient: 'from-orange-500 to-amber-600',
+    badge: 'ANDROID',
+    actionType: 'tab',
+    targetTab: 'browser',
+    suggestedPrompt: 'Check my Android phone status',
+    keywords: ['android', 'phone', 'mobile bridge', 'accessibility', 'galaxy', 'mobile chrome', 'pair android', 'setup wizard']
   }
 ];

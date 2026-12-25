@@ -16,6 +16,7 @@ import com.goodgift.agentbridge.model.BridgeSettings
 import com.goodgift.agentbridge.model.BridgeUiState
 import com.goodgift.agentbridge.model.CommandExecutionResult
 import com.goodgift.agentbridge.model.ConnectionState
+import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.model.PairedCredentials
 import com.goodgift.agentbridge.model.ScreenSnapshotMeta
 import com.goodgift.agentbridge.safety.DuplicateCommandGuard
@@ -125,6 +126,7 @@ object BridgeController {
         _uiState.update {
             it.copy(
                 isPaired = savedCreds != null,
+                setupWizardCompleted = store.isSetupWizardCompleted(),
                 serverUrl = savedCreds?.serverUrl ?: store.loadLastServerUrl(),
                 deviceId = savedCreds?.deviceId.orEmpty(),
                 deviceLabel = savedCreds?.deviceLabel ?: defaultDeviceLabel(),
@@ -153,9 +155,21 @@ object BridgeController {
         pushDeviceStatus()
     }
 
+    fun completeSetupWizard() {
+        if (!initialized) return
+        store.saveSetupWizardCompleted(true)
+        _uiState.update { it.copy(setupWizardCompleted = true) }
+    }
+
+    fun resetServerUrlToDefault() {
+        if (!initialized) return
+        store.saveLastServerUrl(DEFAULT_VIXORA_AGENT_URL)
+        _uiState.update { it.copy(serverUrl = DEFAULT_VIXORA_AGENT_URL, pairingError = null) }
+    }
+
     fun pairWithCode(serverUrl: String, code: String, deviceLabel: String) {
         if (!initialized) return
-        val trimmedUrl = serverUrl.trim().trimEnd('/')
+        val trimmedUrl = serverUrl.trim().trimEnd('/').ifBlank { DEFAULT_VIXORA_AGENT_URL }
         store.saveLastServerUrl(trimmedUrl)
         _uiState.update { it.copy(isPairingInProgress = true, pairingError = null, serverUrl = trimmedUrl) }
 

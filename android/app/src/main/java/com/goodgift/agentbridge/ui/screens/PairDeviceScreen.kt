@@ -21,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.goodgift.agentbridge.model.BridgeUiState
+import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.ui.theme.GgdBorder
 import com.goodgift.agentbridge.ui.theme.GgdDanger
 import com.goodgift.agentbridge.ui.theme.GgdOrange
@@ -45,9 +47,12 @@ import com.goodgift.agentbridge.ui.theme.GgdTextMuted
 @Composable
 fun PairDeviceScreen(
     state: BridgeUiState,
-    onPair: (serverUrl: String, code: String, label: String) -> Unit
+    onPair: (serverUrl: String, code: String, label: String) -> Unit,
+    onOpenSetupWizard: () -> Unit = {}
 ) {
-    var serverUrl by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
+    var serverUrl by remember(state.serverUrl) {
+        mutableStateOf(state.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL })
+    }
     var pairingCode by remember { mutableStateOf("") }
     var deviceLabel by remember(state.deviceLabel) { mutableStateOf(state.deviceLabel) }
 
@@ -65,7 +70,7 @@ fun PairDeviceScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Reuse the same 6-digit pairing code from Vixora's /browser dashboard.",
+                text = "Pre-connected to $DEFAULT_VIXORA_AGENT_URL. Enter the 6-digit code from the Browser Agent tab.",
                 style = MaterialTheme.typography.bodySmall,
                 color = GgdTextMuted
             )
@@ -84,12 +89,22 @@ fun PairDeviceScreen(
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },
-                    label = { Text("Agent Server URL (HTTPS)") },
-                    placeholder = { Text("https://your-cloud-run-url") },
+                    label = { Text("Vixora Agent Server URL (HTTPS)") },
+                    placeholder = { Text(DEFAULT_VIXORA_AGENT_URL) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (serverUrl.trim().trimEnd('/') != DEFAULT_VIXORA_AGENT_URL) {
+                    OutlinedButton(
+                        onClick = { serverUrl = DEFAULT_VIXORA_AGENT_URL },
+                        border = BorderStroke(1.dp, GgdOrange),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Use agentvixora.ai.studio", color = GgdOrange)
+                    }
+                }
 
                 OutlinedTextField(
                     value = pairingCode,
@@ -175,6 +190,14 @@ fun PairDeviceScreen(
                     modifier = Modifier.align(Alignment.End).size(18.dp)
                 )
             }
+        }
+
+        OutlinedButton(
+            onClick = onOpenSetupWizard,
+            border = BorderStroke(1.dp, GgdOrange),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Open Guided Setup Wizard", color = GgdOrange, fontWeight = FontWeight.SemiBold)
         }
     }
 }

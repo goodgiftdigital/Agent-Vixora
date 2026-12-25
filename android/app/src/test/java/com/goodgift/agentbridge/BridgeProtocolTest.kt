@@ -15,6 +15,10 @@ class BridgeProtocolTest {
     @Test
     fun convertsHttpsAndHttpToWebSocketRoleAndroid() {
         assertEquals(
+            "wss://agentvixora.ai.studio/ws/browser?role=android",
+            BridgeProtocol.toWebSocketUrl("https://agentvixora.ai.studio")
+        )
+        assertEquals(
             "wss://example.run.app/ws/browser?role=android",
             BridgeProtocol.toWebSocketUrl("https://example.run.app/")
         )

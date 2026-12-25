@@ -170,6 +170,7 @@ export interface VixoraAppContext {
   userFullName?: string;
   currentScriptText?: string;
   currentTopic?: string;
+  interactionSource?: 'voice' | 'chat';
 }
 
 export interface VixoraToolResult {
@@ -3185,6 +3186,244 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
           success: false,
           executedActionName: 'runPlaywrightBrowser',
           message: err?.message || 'Playwright task failed.'
+        };
+      }
+    }
+  },
+  {
+    name: 'controlAndroidDevice',
+    description:
+      'Controls the user’s paired native Android phone (GGD Mobile Bridge connected to https://agentvixora.ai.studio) using authorized Android Accessibility APIs. Lets Vixora Voice and Chat check phone status, inspect the screen, read visible text, find UI elements, tap buttons/coordinates, scroll, swipe, enter text into non-sensitive fields, press Back/Home/Recents, open apps (by friendly name or packageName), open URLs, interact with mobile Chrome, capture an optional consented frame, trigger/clear Emergency STOP, or open the Android setup panel.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          enum: [
+            'status',
+            'open_setup',
+            'device_info',
+            'inspect_screen',
+            'get_screen_text',
+            'find_elements',
+            'tap',
+            'tap_coordinates',
+            'swipe',
+            'scroll',
+            'input_text',
+            'press_back',
+            'press_home',
+            'open_recents',
+            'open_app',
+            'open_url',
+            'chrome_navigate',
+            'chrome_get_page',
+            'chrome_scroll',
+            'chrome_click',
+            'chrome_input',
+            'request_screen_frame',
+            'stop_screen_capture',
+            'emergency_stop',
+            'resume'
+          ],
+          description: 'Android Mobile Bridge action to execute.'
+        },
+        text: { type: Type.STRING, description: 'Text to tap, find, or type into a non-sensitive field.' },
+        query: { type: Type.STRING, description: 'Search query for find_elements.' },
+        contentDescription: { type: Type.STRING, description: 'Accessibility contentDescription to target.' },
+        resourceId: { type: Type.STRING, description: 'Android view resourceId to target.' },
+        index: { type: Type.NUMBER, description: 'Element index returned by inspect_screen/find_elements.' },
+        hint: { type: Type.STRING, description: 'Input field hint text when targeting a text field.' },
+        submit: { type: Type.BOOLEAN, description: 'Submit/enter after typing text when supported.' },
+        direction: {
+          type: Type.STRING,
+          enum: ['up', 'down', 'left', 'right'],
+          description: 'Direction for scroll, swipe, or chrome_scroll.'
+        },
+        x: { type: Type.NUMBER, description: 'X screen coordinate for tap_coordinates.' },
+        y: { type: Type.NUMBER, description: 'Y screen coordinate for tap_coordinates.' },
+        startX: { type: Type.NUMBER, description: 'Start X coordinate for swipe.' },
+        startY: { type: Type.NUMBER, description: 'Start Y coordinate for swipe.' },
+        endX: { type: Type.NUMBER, description: 'End X coordinate for swipe.' },
+        endY: { type: Type.NUMBER, description: 'End Y coordinate for swipe.' },
+        packageName: {
+          type: Type.STRING,
+          description: 'Android app package name (e.g. com.android.chrome, com.google.android.youtube) OR common app name like "youtube", "chrome", "whatsapp", "instagram", "tiktok", "gmail", "maps", "settings", "camera".'
+        },
+        url: { type: Type.STRING, description: 'Full http:// or https:// URL for open_url or chrome_navigate.' },
+        maxDepth: { type: Type.NUMBER, description: 'Optional max UI tree depth for inspect_screen.' }
+      },
+      required: ['action']
+    },
+    execute: async (args, ctx) => {
+      const action = String(args?.action || 'status').toLowerCase().trim();
+      const source = ctx.interactionSource || 'chat';
+      const APP_ALIASES: Record<string, string> = {
+        chrome: 'com.android.chrome',
+        browser: 'com.android.chrome',
+        youtube: 'com.google.android.youtube',
+        whatsapp: 'com.whatsapp',
+        instagram: 'com.instagram.android',
+        facebook: 'com.facebook.katana',
+        tiktok: 'com.zhiliaoapp.musically',
+        x: 'com.twitter.android',
+        twitter: 'com.twitter.android',
+        gmail: 'com.google.android.gm',
+        maps: 'com.google.android.apps.maps',
+        'google maps': 'com.google.android.apps.maps',
+        playstore: 'com.android.vending',
+        'play store': 'com.android.vending',
+        settings: 'com.android.settings',
+        camera: 'com.sec.android.app.camera',
+        gallery: 'com.sec.android.gallery3d',
+        messages: 'com.google.android.apps.messaging',
+        contacts: 'com.google.android.contacts',
+        calendar: 'com.google.android.calendar',
+        clock: 'com.sec.android.app.clockpackage',
+        calculator: 'com.sec.android.app.popupcalculator',
+        spotify: 'com.spotify.music',
+        telegram: 'org.telegram.messenger',
+        linkedin: 'com.linkedin.android'
+      };
+
+      try {
+        if (action === 'open_setup') {
+          ctx.setActiveTab('browser');
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message:
+              'Opened the Browser Agent tab with the Android Mobile Bridge Setup Wizard. Click "Pair Android" to get a 6-digit code, enter it in the Android app (https://agentvixora.ai.studio is already built in), enable Accessibility, and you are ready.'
+          };
+        }
+
+        if (action === 'status') {
+          const res = await fetch('/api/browser-agent/android/status');
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            throw new Error(data?.error || 'Could not check Android phone status.');
+          }
+          const a = data.android || {};
+          if (!a.connected) {
+            return {
+              success: true,
+              executedActionName: 'controlAndroidDevice',
+              message:
+                'No Android phone is currently connected to Vixora. To connect: open the Android app (built-in URL https://agentvixora.ai.studio), run the Setup Wizard, and pair using the 6-digit code from the Browser Agent tab → Pair Android.',
+              data: { android: a }
+            };
+          }
+          const screenDesc = a.lastScreen?.windowTitle || a.lastScreen?.packageName || 'Unknown screen';
+          const parts = [
+            `Connected to ${a.label || a.model || 'Android phone'}${a.osVersion ? ` (Android ${a.osVersion})` : ''}.`,
+            `Accessibility: ${a.accessibilityEnabled ? 'Enabled' : 'OFF (enable it in Android Settings)'}.`,
+            `Emergency Stop: ${a.emergencyStop ? 'ACTIVE' : 'Off'}.`,
+            `Screen capture: ${a.screenCaptureActive ? 'Active (consented)' : 'Off'}.`,
+            `Foreground: ${screenDesc}.`,
+            typeof a.batteryLevel === 'number' ? `Battery: ${a.batteryLevel}%.` : '',
+            a.networkType ? `Network: ${a.networkType}.` : ''
+          ].filter(Boolean);
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message: parts.join(' '),
+            data: { android: a }
+          };
+        }
+
+        if (action === 'emergency_stop' || action === 'resume') {
+          const active = action === 'emergency_stop';
+          const res = await fetch('/api/browser-agent/android/stop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            throw new Error(data?.error || 'Failed toggling Android emergency stop.');
+          }
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message: active
+              ? 'Emergency STOP activated on your Android phone. Incoming actions are blocked and screen capture stopped.'
+              : 'Emergency STOP cleared. Android phone is ready for authorized commands again.',
+            data
+          };
+        }
+
+        const params: Record<string, any> = {};
+        if (typeof args.text === 'string') params.text = args.text;
+        if (typeof args.query === 'string') params.query = args.query;
+        if (typeof args.contentDescription === 'string') params.contentDescription = args.contentDescription;
+        if (typeof args.resourceId === 'string') params.resourceId = args.resourceId;
+        if (typeof args.index === 'number') params.index = args.index;
+        if (typeof args.hint === 'string') params.hint = args.hint;
+        if (typeof args.submit === 'boolean') params.submit = args.submit;
+        if (typeof args.direction === 'string') params.direction = args.direction;
+        if (typeof args.x === 'number') params.x = args.x;
+        if (typeof args.y === 'number') params.y = args.y;
+        if (typeof args.startX === 'number') params.startX = args.startX;
+        if (typeof args.startY === 'number') params.startY = args.startY;
+        if (typeof args.endX === 'number') params.endX = args.endX;
+        if (typeof args.endY === 'number') params.endY = args.endY;
+        if (typeof args.url === 'string') params.url = args.url;
+        if (typeof args.maxDepth === 'number') params.maxDepth = args.maxDepth;
+
+        if (action === 'open_app') {
+          const rawPkg = String(args.packageName || args.text || '').trim();
+          const lowered = rawPkg.toLowerCase();
+          params.packageName = APP_ALIASES[lowered] || rawPkg;
+          if (!params.packageName) {
+            throw new Error('Please specify which Android app or package name to open.');
+          }
+        }
+
+        if (action === 'find_elements' && !params.query && params.text) {
+          params.query = params.text;
+        }
+
+        const res = await fetch('/api/browser-agent/android/command', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            command: action,
+            params,
+            source,
+            timeoutMs: action === 'request_screen_frame' ? 20000 : 15000
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data?.error || `Android action "${action}" failed.`);
+        }
+
+        if (action === 'request_screen_frame') {
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message: 'Captured a consented single frame from your Android screen. Open the Browser Agent tab to view it under Android Mobile Bridge.',
+            data: { captured: true }
+          };
+        }
+
+        const resultObj = data.result ?? {};
+        const compactSummary =
+          action === 'get_screen_text' || action === 'chrome_get_page'
+            ? String(resultObj.text || resultObj.visibleText || JSON.stringify(resultObj)).slice(0, 2400)
+            : JSON.stringify(resultObj).slice(0, 1800);
+
+        return {
+          success: true,
+          executedActionName: 'controlAndroidDevice',
+          message: `Android "${action}" succeeded: ${compactSummary}`,
+          data: { result: resultObj }
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          executedActionName: 'controlAndroidDevice',
+          message: err?.message || `Android action "${action}" failed.`
         };
       }
     }

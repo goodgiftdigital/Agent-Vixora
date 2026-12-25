@@ -130,8 +130,11 @@ interface AndroidBridgeStatus {
     elementCount?: number;
     updatedAt: string;
   } | null;
+  lastFrameDataUrl?: string | null;
   pairedAndroidCount: number;
 }
+
+const VIXORA_AGENT_PUBLIC_URL = 'https://agentvixora.ai.studio';
 
 const DEFAULT_ANDROID_STATE: AndroidBridgeStatus = {
   connected: false,
@@ -150,6 +153,7 @@ const DEFAULT_ANDROID_STATE: AndroidBridgeStatus = {
   connectedAt: null,
   lastPingAt: null,
   lastScreen: null,
+  lastFrameDataUrl: null,
   pairedAndroidCount: 0,
 };
 
@@ -240,6 +244,7 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
   const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
   const [isResolvingApproval, setIsResolvingApproval] = useState(false);
+  const [showAndroidWizard, setShowAndroidWizard] = useState(true);
   const wsRef = useRef<WebSocket | null>(null);
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -1368,7 +1373,7 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
                 )}
               </h2>
               <p className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-                Native Android companion app (<code className="font-mono text-[10px]">/android</code>) connecting via the same 6-digit pairing code and Cloud Run WebSocket relay.
+                Native Android companion app with <strong className="font-mono text-[10px]">{VIXORA_AGENT_PUBLIC_URL}</strong> built in. Controlled directly by <strong>Vixora Live Voice</strong> and <strong>Text Chat</strong>.
               </p>
             </div>
           </div>
@@ -1458,6 +1463,93 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
             </p>
           </div>
         </div>
+
+        {/* Built-In Agent URL + Interactive Android Setup Wizard */}
+        <div className={`p-3.5 rounded-xl border space-y-3 ${subCardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] font-bold">Android Setup Wizard</span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#E67E22]/15 text-[#E67E22] border border-[#E67E22]/30 truncate">
+                {VIXORA_AGENT_PUBLIC_URL}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleCopy('vixora_agent_url', VIXORA_AGENT_PUBLIC_URL)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-white/15 text-[10px] font-semibold cursor-pointer"
+              >
+                {copiedKey === 'vixora_agent_url' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                Copy URL
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAndroidWizard((prev) => !prev)}
+                className="px-2 py-1 rounded-lg border border-white/15 text-[10px] font-semibold cursor-pointer"
+              >
+                {showAndroidWizard ? 'Hide Guide' : 'Show Guide'}
+              </button>
+            </div>
+          </div>
+
+          {showAndroidWizard && (
+            <div className="space-y-2.5 text-[11px]">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                <div className={`p-2.5 rounded-lg border ${status.pairingCode || status.android.connected || status.android.pairedAndroidCount > 0 ? 'border-emerald-500/35 bg-emerald-500/5' : 'border-white/10'}`}>
+                  <p className="font-bold text-[10px] uppercase text-[#E67E22]">
+                    1. Built-In Vixora Agent URL
+                  </p>
+                  <p className="opacity-80 mt-0.5">
+                    The Android app comes pre-configured with <code className="font-mono text-[10px]">{VIXORA_AGENT_PUBLIC_URL}</code>. Open the app and complete Step 1 of its built-in Setup Wizard.
+                  </p>
+                </div>
+
+                <div className={`p-2.5 rounded-lg border ${status.android.connected ? 'border-emerald-500/35 bg-emerald-500/5' : status.pairingCode ? 'border-[#E67E22]/40 bg-[#E67E22]/5' : 'border-white/10'}`}>
+                  <p className="font-bold text-[10px] uppercase text-[#E67E22]">
+                    2. Generate Code &amp; Pair {status.android.connected ? '✓' : ''}
+                  </p>
+                  <p className="opacity-80 mt-0.5">
+                    Click <strong>Pair Android</strong> above, enter the 6-digit code in the Android Setup Wizard (Step 2), and tap <strong>Pair Phone Now</strong>.
+                  </p>
+                </div>
+
+                <div className={`p-2.5 rounded-lg border ${status.android.accessibilityEnabled ? 'border-emerald-500/35 bg-emerald-500/5' : 'border-white/10'}`}>
+                  <p className="font-bold text-[10px] uppercase text-[#E67E22]">
+                    3. Enable Accessibility {status.android.accessibilityEnabled ? '✓' : ''}
+                  </p>
+                  <p className="opacity-80 mt-0.5">
+                    In Android Settings → Accessibility → Installed apps → <strong>GGD AI Agent Bridge</strong> → On. On Samsung Galaxy A16 (Android 13–15), if blocked as <em>Restricted setting</em>: Settings → Apps → GGD Mobile Bridge → <strong>⋮</strong> → <strong>Allow restricted settings</strong>.
+                  </p>
+                </div>
+
+                <div className={`p-2.5 rounded-lg border ${status.android.connected && status.android.accessibilityEnabled ? 'border-emerald-500/35 bg-emerald-500/5' : 'border-white/10'}`}>
+                  <p className="font-bold text-[10px] uppercase text-[#E67E22]">
+                    4. Use with Voice &amp; Chat
+                  </p>
+                  <p className="opacity-80 mt-0.5">
+                    Ask Vixora Live Voice or Text Chat: <em>&ldquo;Check my Android phone status&rdquo;</em>, <em>&ldquo;What is on my phone screen?&rdquo;</em>, <em>&ldquo;Open YouTube on my phone&rdquo;</em>, or <em>&ldquo;Emergency stop my Android phone&rdquo;</em>.
+                  </p>
+                </div>
+              </div>
+              {serverOrigin && serverOrigin !== VIXORA_AGENT_PUBLIC_URL && (
+                <p className="text-[10px] opacity-65">
+                  Testing on this preview server instead? Use <code className="font-mono">{serverOrigin}</code> in Step 1 of the Android Setup Wizard.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {isSafeImageDataUrl(status.android.lastFrameDataUrl) && (
+          <div className={`p-3 rounded-xl border space-y-2 ${subCardBg}`}>
+            <p className="text-[10px] font-bold uppercase opacity-65">Last Consented Android Screen Frame</p>
+            <img
+              src={status.android.lastFrameDataUrl}
+              alt="Consented Android screen capture frame"
+              className="max-h-72 mx-auto rounded-lg border border-white/10"
+            />
+          </div>
+        )}
 
         {status.pairedDevices.some((d) => d.deviceType === 'android') && (
           <div className="space-y-1.5">

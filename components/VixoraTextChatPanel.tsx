@@ -2129,7 +2129,11 @@ ${connectedMcpBlock || 'No custom MCP servers connected yet.'}
 - Use 'manageMcpServers' to connect a custom MCP URL, list servers, discover tools, execute remote MCP tools, or delete a server.
 
 STRUCTURED MEMORY CONTEXT:
-${recalledMemoryBlock || 'No structured memories recalled for this query yet.'}`;
+${recalledMemoryBlock || 'No structured memories recalled for this query yet.'}
+
+ANDROID MOBILE BRIDGE (CONTROL CONNECTED PHONE):
+- You can control the user's paired Android phone using 'controlAndroidDevice' (status, open_setup, inspect_screen, get_screen_text, find_elements, tap, tap_coordinates, scroll, swipe, input_text, press_back, press_home, open_recents, open_app, open_url, chrome_navigate, chrome_get_page, chrome_scroll, chrome_click, chrome_input, request_screen_frame, stop_screen_capture, emergency_stop, resume).
+- The native Android app already has https://agentvixora.ai.studio built in with an interactive 5-step Setup Wizard. If asked how to set it up, direct them to Browser Agent → Pair Android (6-digit code), enter the code in the Android Setup Wizard, enable Accessibility (Samsung tip: Settings → Apps → GGD Mobile Bridge → ⋮ → Allow restricted settings), and allow Notifications.`;
 
       // Build Specialized Agent System Instructions
       let systemInstruction = '';
@@ -2154,7 +2158,8 @@ Address the user (${appContext.userFullName || 'Creator'}) clearly. No asterisks
 - Voiceover Studio & Audio TTS: Use 'generateVoiceoverAudio' to synthesize speech and 'changeVoiceoverSettings' to switch voices (Kore, Kore_Ngozi, Aoede, Puck, Charon, Fenrir, Zephyr).
 - Flyer Ad Studio, Goodgift Digital Agency & Growth SEO: Use 'generateFlyerImage', 'manageGoodgiftAgency', and 'manageContentGrowth'.
 - Explicit GitHub / Vercel Deployments: 'manageGitHubRepositories', 'buildWebsiteOrAppOnGitHub', 'modifyGitHubRepository', 'selfDiagnoseAndUpdateVixora', 'deployToVercel'.
-- Navigation: 'navigateToTab' supports studio, chat, ai-models, memory, cloud-run, mini-apps, goodgift-agency, ngozi-lab, videos, scripts, voiceover, bgmusic, growth, flyer-ad, tools, developer, profile, contact.
+- Paired Browser & Native Android Phone Control: 'controlUserBrowser' (Playwright Chromium / Chrome Companion), 'controlAndroidDevice' (paired Android phone with built-in https://agentvixora.ai.studio & Setup Wizard).
+- Navigation: 'navigateToTab' supports studio, chat, browser, ai-models, memory, cloud-run, mini-apps, goodgift-agency, ngozi-lab, videos, scripts, voiceover, bgmusic, growth, flyer-ad, tools, developer, profile, contact.
 ${sharedRetentiveBlock}
 
 CUSTOM AI MODELS AVAILABLE: ${customModelsSummary || 'None created yet'}
@@ -2209,6 +2214,7 @@ Current Vercel secret status: ${vercelStatus.connected ? `Ready (@${vercelStatus
       // Real-time Context with Live Stepper Progress Callbacks
       const chatContext: VixoraAppContext = {
         ...appContext,
+        interactionSource: 'chat',
         abortSignal: currentController.signal,
         onCodingProgress: (prog) => {
           if (currentController.signal.aborted) return;

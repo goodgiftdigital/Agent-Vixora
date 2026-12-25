@@ -39,6 +39,7 @@ import com.goodgift.agentbridge.ui.screens.DashboardScreen
 import com.goodgift.agentbridge.ui.screens.PairDeviceScreen
 import com.goodgift.agentbridge.ui.screens.PermissionsScreen
 import com.goodgift.agentbridge.ui.screens.SettingsScreen
+import com.goodgift.agentbridge.ui.screens.SetupWizardScreen
 import com.goodgift.agentbridge.ui.theme.GgdBridgeTheme
 import com.goodgift.agentbridge.ui.theme.GgdOrange
 import com.goodgift.agentbridge.ui.theme.GgdSurface
@@ -62,6 +63,9 @@ class MainActivity : ComponentActivity() {
             GgdBridgeTheme {
                 val uiState by BridgeController.uiState.collectAsStateWithLifecycle()
                 var currentTab by remember { mutableStateOf(BridgeTab.DASHBOARD) }
+                var showSetupWizard by remember {
+                    mutableStateOf(!uiState.setupWizardCompleted && !uiState.isPaired)
+                }
 
                 val notificationLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission()
@@ -83,7 +87,52 @@ class MainActivity : ComponentActivity() {
                     BridgeController.refreshPermissions()
                 }
 
-                Scaffold(
+                if (showSetupWizard) {
+                    SetupWizardScreen(
+                        state = uiState,
+                        onPair = { url, code, label ->
+                            BridgeController.pairWithCode(url, code, label)
+                        },
+                        onOpenAccessibilitySettings = {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onRequestNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onOpenBatterySettings = {
+                            try {
+                                startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            } catch (_: Exception) {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", packageName, null)
+                                    )
+                                )
+                            }
+                        },
+                        onRequestScreenCapture = {
+                            val consentIntent = BridgeController.screenCaptureManager.createConsentIntent()
+                            mediaProjectionLauncher.launch(consentIntent)
+                        },
+                        onStopScreenCapture = {
+                            BridgeController.screenCaptureManager.stop()
+                            BridgeController.updateSettings { it.copy(screenCaptureOptIn = false) }
+                        },
+                        onRefreshPermissions = { BridgeController.refreshPermissions() },
+                        onConnectNow = { BridgeController.startBridgeServiceAndConnect() },
+                        onFinish = {
+                            BridgeController.completeSetupWizard()
+                            showSetupWizard = false
+                            currentTab = BridgeTab.DASHBOARD
+                        }
+                    )
+                } else {
+                    Scaffold(
                     bottomBar = {
                         NavigationBar(containerColor = GgdSurface) {
                             BridgeTab.entries.forEach { tab ->
@@ -113,14 +162,16 @@ class MainActivity : ComponentActivity() {
                                     BridgeController.setEmergencyStop(!uiState.emergencyStopActive)
                                 },
                                 onNavigateToPair = { currentTab = BridgeTab.PAIR },
-                                onNavigateToPermissions = { currentTab = BridgeTab.PERMISSIONS }
+                                onNavigateToPermissions = { currentTab = BridgeTab.PERMISSIONS },
+                                onOpenSetupWizard = { showSetupWizard = true }
                             )
 
                             BridgeTab.PAIR -> PairDeviceScreen(
                                 state = uiState,
                                 onPair = { url, code, label ->
                                     BridgeController.pairWithCode(url, code, label)
-                                }
+                                },
+                                onOpenSetupWizard = { showSetupWizard = true }
                             )
 
                             BridgeTab.PERMISSIONS -> PermissionsScreen(
@@ -169,10 +220,12 @@ class MainActivity : ComponentActivity() {
                                 onToggleEmergencyStop = {
                                     BridgeController.setEmergencyStop(!uiState.emergencyStopActive)
                                 },
-                                onUnpair = { BridgeController.unpairAndReset() }
+                                onUnpair = { BridgeController.unpairAndReset() },
+                                onOpenSetupWizard = { showSetupWizard = true }
                             )
                         }
                     }
+                }
                 }
             }
         }

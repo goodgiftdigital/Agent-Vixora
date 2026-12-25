@@ -21,15 +21,18 @@ To enable signed release APK builds, configure these GitHub repository Secrets (
 - `ANDROID_KEY_PASSWORD`
 
 ## Build Locally
-Requires JDK 17, Android SDK 35, and Gradle 8.11+:
+Requires JDK 17, Android SDK 35, and Gradle 8.9 (matching AGP 8.7.3):
 ```bash
 cd android
 gradle testDebugUnitTest assembleDebug
 ```
 
-## Setup on Samsung Galaxy A16 / Android 8.0+
-1. Install the built debug/release APK.
-2. Open **Pair** tab, enter your Cloud Run HTTPS server URL and the 6-digit pairing code generated in `/browser`.
-3. Open **Access** tab and explicitly enable **GGD AI Agent Bridge** inside Android Accessibility Settings.
-4. Optionally allow Notifications (recommended for the persistent status notification with instant **STOP** / **Disconnect**) and battery optimization exemption.
-5. Screen capture (`MediaProjection`) is strictly optional and only activates after explicit Android consent; accessibility tree inspection is always the primary mechanism.
+## Setup Wizard (Built-In `https://agentvixora.ai.studio`)
+The Vixora agent URL (`https://agentvixora.ai.studio`) is built directly into the app (`BuildConfig.DEFAULT_AGENT_URL` and `DEFAULT_VIXORA_AGENT_URL`). On first launch, the **Setup Wizard** guides you through 5 steps:
+1. Confirm the built-in `https://agentvixora.ai.studio` agent URL (or enter a custom HTTPS URL).
+2. Open `https://agentvixora.ai.studio` → **Browser Agent** → **Pair Android**, then enter the 6-digit pairing code.
+3. Enable **GGD AI Agent Bridge** in Android Accessibility Settings.
+   - *Samsung Galaxy A16 / Android 13–15 tip*: If Android shows "Restricted setting", open **Settings → Apps → GGD Mobile Bridge → ⋮ → Allow restricted settings**, then return to Accessibility and turn it on.
+4. Allow persistent Notifications (for instant **STOP** / **Disconnect**) and optional battery exemption / screen capture (`MediaProjection`).
+5. Finish Setup and start controlling your phone from **Vixora Live Voice** or **Vixora Text Chat** (e.g., *"What's on my phone screen?"*, *"Open YouTube on my Android phone"*, *"Scroll down in mobile Chrome"*, *"Press Back"*).
+

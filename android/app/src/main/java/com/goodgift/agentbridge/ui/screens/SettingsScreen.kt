@@ -32,8 +32,10 @@ import androidx.compose.ui.unit.dp
 import com.goodgift.agentbridge.BuildConfig
 import com.goodgift.agentbridge.model.BridgeSettings
 import com.goodgift.agentbridge.model.BridgeUiState
+import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.ui.theme.GgdBorder
 import com.goodgift.agentbridge.ui.theme.GgdDanger
+import com.goodgift.agentbridge.ui.theme.GgdOrange
 import com.goodgift.agentbridge.ui.theme.GgdSuccess
 import com.goodgift.agentbridge.ui.theme.GgdSurface
 import com.goodgift.agentbridge.ui.theme.GgdTextMuted
@@ -43,7 +45,8 @@ fun SettingsScreen(
     state: BridgeUiState,
     onUpdateSettings: ((BridgeSettings) -> BridgeSettings) -> Unit,
     onToggleEmergencyStop: () -> Unit,
-    onUnpair: () -> Unit
+    onUnpair: () -> Unit,
+    onOpenSetupWizard: () -> Unit = {}
 ) {
     var showUnpairDialog by remember { mutableStateOf(false) }
 
@@ -128,6 +131,32 @@ fun SettingsScreen(
                     ) {
                         Text("Disconnect & Unpair Device", color = GgdDanger)
                     }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = GgdSurface),
+            border = BorderStroke(1.dp, GgdBorder),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Vixora Agent", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    text = state.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GgdTextMuted
+                )
+                OutlinedButton(
+                    onClick = onOpenSetupWizard,
+                    border = BorderStroke(1.dp, GgdOrange),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Re-run Setup Wizard", color = GgdOrange, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

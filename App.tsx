@@ -2757,7 +2757,10 @@ Structure: Full Masterclass / In-depth Documentary Script.
                 } else {
                   const registeredTool = VIXORA_AGENT_TOOLS.find(t => t.name === fc.name);
                   if (registeredTool) {
-                    const res = await registeredTool.execute(fc.args || {}, appContext);
+                    const res = await registeredTool.execute(fc.args || {}, {
+                      ...appContext,
+                      interactionSource: 'voice'
+                    });
                     result = res.message;
                   } else {
                     result = `Action "${fc.name}" acknowledged.`;
