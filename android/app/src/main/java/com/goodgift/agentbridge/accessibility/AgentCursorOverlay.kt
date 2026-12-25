@@ -13,7 +13,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.FastOutSlowInInterpolator
+import android.view.animation.PathInterpolator
 import kotlin.math.max
 import kotlin.math.min
 
@@ -248,7 +248,7 @@ class AgentCursorOverlay(private val context: Context) {
             moveAnimator?.cancel()
             moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = if (startX == targetX && startY == targetY) 0L else 260L
-                interpolator = FastOutSlowInInterpolator()
+                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
                 addUpdateListener { anim ->
                     val frac = anim.animatedValue as Float
                     cursorX = startX + (targetX - startX) * frac
@@ -292,7 +292,7 @@ class AgentCursorOverlay(private val context: Context) {
             rippleAnimator?.cancel()
             rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 520L
-                interpolator = FastOutSlowInInterpolator()
+                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
                 addUpdateListener { anim ->
                     rippleProgress = anim.animatedValue as Float
                     invalidate()
