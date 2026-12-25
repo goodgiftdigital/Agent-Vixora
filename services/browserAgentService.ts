@@ -3,8 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import type { IncomingMessage } from 'http';
 import { WebSocket } from 'ws';
-import { GoogleGenAI } from '@google/genai';
 import { closeBrowser } from './browserTool.js';
+import { generateRoutedTextOrJson } from './aiRouterService';
 
 export type BrowserEngine = 'playwright' | 'extension';
 export type PairedDeviceType = 'chrome_extension' | 'android';
@@ -1282,8 +1282,83 @@ function parseDataUrlParts(dataUrl: string | null | undefined): { mimeType: stri
   return { mimeType: match[1], data: match[2] };
 }
 
+const FRIENDLY_ANDROID_PACKAGES: Record<string, string> = {
+  whatsapp: 'com.whatsapp',
+  'whatsapp business': 'com.whatsapp.w4b',
+  telegram: 'org.telegram.messenger',
+  instagram: 'com.instagram.android',
+  messenger: 'com.facebook.orca',
+  facebook: 'com.facebook.katana',
+  tiktok: 'com.zhiliaoapp.musically',
+  twitter: 'com.twitter.android',
+  x: 'com.twitter.android',
+  snapchat: 'com.snapchat.android',
+  linkedin: 'com.linkedin.android',
+  discord: 'com.discord',
+  slack: 'com.Slack',
+  chrome: 'com.android.chrome',
+  youtube: 'com.google.android.youtube',
+  gmail: 'com.google.android.gm',
+  outlook: 'com.microsoft.office.outlook',
+  messages: 'com.google.android.apps.messaging',
+  sms: 'com.google.android.apps.messaging',
+  phone: 'com.samsung.android.dialer',
+  contacts: 'com.samsung.android.app.contacts',
+  maps: 'com.google.android.apps.maps',
+  'google maps': 'com.google.android.apps.maps',
+  settings: 'com.android.settings',
+  camera: 'com.sec.android.app.camera',
+  gallery: 'com.sec.android.gallery3d',
+  calendar: 'com.samsung.android.calendar',
+  notes: 'com.samsung.android.app.notes',
+  calculator: 'com.sec.android.app.popupcalculator',
+  clock: 'com.sec.android.app.clockpackage',
+  spotify: 'com.spotify.music',
+  playstore: 'com.android.vending',
+  'play store': 'com.android.vending',
+  files: 'com.sec.android.app.myfiles'
+};
+
+function resolveFriendlyPackage(raw: string): string {
+  const clean = String(raw || '').trim();
+  return FRIENDLY_ANDROID_PACKAGES[clean.toLowerCase()] || clean;
+}
+
+function humanizeAndroidPackage(pkg: string): string {
+  const lower = String(pkg || '').toLowerCase();
+  const entry = Object.entries(FRIENDLY_ANDROID_PACKAGES).find(([, v]) => v.toLowerCase() === lower);
+  if (entry) return entry[0].replace(/\b\w/g, (c) => c.toUpperCase());
+  if (lower.includes('whatsapp')) return 'WhatsApp';
+  if (lower.includes('telegram')) return 'Telegram';
+  if (lower.includes('chrome')) return 'Chrome';
+  if (lower.includes('instagram')) return 'Instagram';
+  if (lower.includes('messaging') || lower.includes('mms')) return 'Messages';
+  if (lower.includes('launcher')) return 'Home Screen';
+  return pkg || 'Android App';
+}
+
+function formatTaggedElementsForPlanner(elements: any[], maxCount = 45): string {
+  return elements
+    .slice(0, maxCount)
+    .map((e) => {
+      const idx = e.idx ?? e.id ?? '?';
+      const role = e.editable ? 'EDITABLE' : e.clickable ? 'BUTTON' : 'TEXT';
+      const label = cleanMetaString(e.text || e.contentDescription || e.hint || e.className || '', 90) || '';
+      const b = e.bounds || {};
+      const left = Number(b.left ?? 0);
+      const top = Number(b.top ?? 0);
+      const right = Number(b.right ?? 0);
+      const bottom = Number(b.bottom ?? 0);
+      const cx = right > left ? Math.round((left + right) / 2) : 0;
+      const cy = bottom > top ? Math.round((top + bottom) / 2) : 0;
+      const desc = e.contentDescription && e.contentDescription !== e.text ? ` desc="${cleanMetaString(e.contentDescription, 50)}"` : '';
+      return `[#${idx}] ${role} "${label}"${desc} center(${cx},${cy})`;
+    })
+    .join('\n');
+}
+
 export async function analyzeAndroidScreenWithVision(
-  prompt = 'Describe what is on this Android screen, summarize visible content, and list the key actions with their #tag numbers.',
+  prompt = 'Describe what is on this Android screen, summarize any visible chat/messages, and list the key actions with their #tag numbers and center coordinates.',
   showTags = true
 ): Promise<{
   summary: string;
@@ -1297,9 +1372,9 @@ export async function analyzeAndroidScreenWithVision(
   }
   let screenData: any;
   try {
-    screenData = await sendAndroidCommand('tag_screen', { showOverlay: showTags, maxTags: 40 }, 12000, 'android');
+    screenData = await sendAndroidCommand('tag_screen', { showOverlay: showTags, maxTags: 45 }, 12000, 'android');
   } catch {
-    screenData = await sendAndroidCommand('inspect_screen', { maxElements: 70 }, 12000, 'android');
+    screenData = await sendAndroidCommand('inspect_screen', { maxElements: 80 }, 12000, 'android');
   }
 
   let frameDataUrl: string | null = androidMeta?.lastFrameDataUrl || null;
@@ -1313,49 +1388,38 @@ export async function analyzeAndroidScreenWithVision(
 
   const elements: any[] = Array.isArray(screenData?.elements) ? screenData.elements : [];
   const pkg = String(screenData?.packageName || androidMeta?.lastScreen?.packageName || 'unknown');
-  const elemLines = elements
-    .slice(0, 40)
-    .map((e) => {
-      const idx = e.idx ?? e.id ?? '?';
-      const role = e.editable ? 'EDITABLE' : e.clickable ? 'BUTTON' : 'TEXT';
-      const text = cleanMetaString(e.text || e.contentDescription || e.hint || e.className || '', 80) || '';
-      const b = e.bounds || {};
-      return `[#${idx}] ${role} "${text}" bounds(${b.left ?? 0},${b.top ?? 0}-${b.right ?? 0},${b.bottom ?? 0})`;
-    })
-    .join('\n');
+  const appName = humanizeAndroidPackage(pkg);
+  const elemLines = formatTaggedElementsForPlanner(elements, 45);
 
   const textPrompt = `Android Vision Request: ${prompt}
-Active Package: ${pkg} (${screenData?.isChrome ? 'Mobile Chrome' : 'Native App'})
+Active App: ${appName} (${pkg})${screenData?.isChrome ? ' [Mobile Chrome]' : ''}
 Screen Size: ${screenData?.screenWidth || '?'}x${screenData?.screenHeight || '?'}
 Visible Text Excerpt:
-${String(screenData?.textExcerpt || '').slice(0, 1800)}
+${String(screenData?.textExcerpt || '').slice(0, 2600)}
 
-Tagged Elements:
+Tagged Elements (with cursor center coordinates):
 ${elemLines || '(no accessible elements detected)'}
 
 Respond concisely in plain text with:
-1. What screen/app is open.
-2. Key visible items or form fields.
-3. Exact #tag numbers you can tap or edit next.`;
+1. What app/screen is open and what it is about (if a chat/WhatsApp thread is open, summarize who it is with and recent messages).
+2. Key visible buttons, contacts, or input fields.
+3. Exact #tag numbers and cursor coordinates (cx,cy) to tap, type into, or click next.`;
 
-  const ai = createPlannerAi();
   const imgParts = parseDataUrlParts(frameDataUrl);
   let summary = '';
+  let routedLabel = '';
 
   if (imgParts) {
     try {
-      const interaction: any = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: [
-          { type: 'text', text: textPrompt },
-          { type: 'image', data: imgParts.data, mime_type: imgParts.mimeType }
-        ] as any,
-        system_instruction:
-          'You are Vixora Vision for Android. Combine the real screenshot pixels and the tagged Accessibility tree to accurately describe the screen and guide next actions. Never expose or guess passwords/OTPs.',
-        generation_config: { thinking_level: 'low' },
-        store: false
+      const out = await generateRoutedTextOrJson({
+        prompt: textPrompt,
+        image: { data: imgParts.data, mimeType: imgParts.mimeType },
+        systemInstruction:
+          'You are Vixora Vision for Android. Combine screenshot pixels and the tagged Accessibility tree to deeply understand what is on screen (apps, WhatsApp/chats, buttons, forms, icons) and guide precise visual cursor actions. Never expose or guess passwords/OTPs.',
+        thinkingLevel: 'low'
       });
-      summary = (interaction.output_text || '').trim();
+      summary = out.text.trim();
+      routedLabel = `${out.providerLabel}/${out.model}`;
       usedScreenFrame = Boolean(summary);
     } catch {
       summary = '';
@@ -1363,23 +1427,22 @@ Respond concisely in plain text with:
   }
 
   if (!summary) {
-    const interaction: any = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: textPrompt,
-      system_instruction:
-        'You are Vixora Vision for Android. Analyze the tagged Android Accessibility map clearly and suggest exact #tag numbers for tapping or editing.',
-      generation_config: { thinking_level: 'low' },
-      store: false
+    const out = await generateRoutedTextOrJson({
+      prompt: textPrompt,
+      systemInstruction:
+        'You are Vixora Vision for Android. Analyze the tagged Android Accessibility map deeply (including WhatsApp/chat context) and suggest exact #tag numbers and (cx,cy) coordinates for cursor clicking or editing.',
+      thinkingLevel: 'low'
     });
-    summary = (interaction.output_text || '').trim() || `Scanned ${elements.length} elements in ${pkg}.`;
+    summary = out.text.trim() || `Scanned ${elements.length} elements in ${appName}.`;
+    routedLabel = `${out.providerLabel}/${out.model}`;
   }
 
   if (androidMeta) {
-    androidMeta.lastVisionSummary = summary.slice(0, 1200);
+    androidMeta.lastVisionSummary = summary.slice(0, 1400);
   }
   appendLog({
     action: 'android:vision_analyze',
-    detail: summary.slice(0, 120),
+    detail: `[${routedLabel || 'router'}] ${summary.slice(0, 100)}`,
     status: 'ok',
     source: 'android'
   });
@@ -1466,7 +1529,7 @@ export function createAndroidTask(
       : 'Running in real time...',
     scheduledFor: scheduledIso,
     error: null,
-    maxSteps: Math.max(1, Math.min(15, Number(options.maxSteps) || 8)),
+    maxSteps: Math.max(1, Math.min(20, Number(options.maxSteps) || 12)),
     steps: []
   };
   state.androidTasks = [task, ...(state.androidTasks || [])].slice(0, 40);
@@ -1562,7 +1625,7 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
   syncAndroidTasks();
 
   const historySummary: string[] = task.steps.map((s) => `${s.index}. ${s.action}: ${s.summary}`);
-  const ai = createPlannerAi();
+  const recentActionKeys: string[] = [];
 
   try {
     for (let step = task.steps.length + 1; step <= task.maxSteps; step++) {
@@ -1589,7 +1652,7 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
 
       let screen: any = {};
       try {
-        screen = await sendAndroidCommand('tag_screen', { showOverlay: true, maxTags: 40 }, 12000, 'android');
+        screen = await sendAndroidCommand('tag_screen', { showOverlay: true, maxTags: 45 }, 12000, 'android');
       } catch (err: any) {
         screen = { packageName: 'unknown', textExcerpt: err?.message || '', elements: [] };
       }
@@ -1603,115 +1666,105 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
       }
 
       const elements: any[] = Array.isArray(screen?.elements) ? screen.elements : [];
-      const elemBlock = elements
-        .slice(0, 38)
-        .map((e) => `[#${e.idx ?? e.id}] ${e.editable ? 'EDITABLE' : e.clickable ? 'BUTTON' : 'TEXT'} "${cleanMetaString(e.text || e.contentDescription || e.hint || e.className || '', 70) || ''}"`)
-        .join('\n');
+      const pkg = String(screen?.packageName || 'unknown');
+      const appName = humanizeAndroidPackage(pkg);
+      const elemBlock = formatTaggedElementsForPlanner(elements, 45);
+      const repeatedWarning =
+        recentActionKeys.length >= 2 &&
+        recentActionKeys[recentActionKeys.length - 1] === recentActionKeys[recentActionKeys.length - 2]
+          ? '\nWARNING: Your last 2 actions were identical and did not advance the screen! Try a different #tag, tap_coordinates(x,y), scroll, press_back, or ask_user.'
+          : '';
 
-      const prompt = `Android Task Goal: ${task.goal}
+      const prompt = `Autonomous Android Task Goal: ${task.goal}
 Step ${step} of ${task.maxSteps}.
-Active App: ${screen?.packageName || 'unknown'}
-Visible Text: ${String(screen?.textExcerpt || '').slice(0, 1400)}
+Active App: ${appName} (${pkg})${screen?.isChrome ? ' [Chrome]' : ''}
+Screen Size: ${screen?.screenWidth || '?'}x${screen?.screenHeight || '?'}
+Visible Text (read carefully for chat/WhatsApp context):
+${String(screen?.textExcerpt || '').slice(0, 2600)}
 
-Tagged Elements (use tag number to tap/edit):
-${elemBlock || '(none)'}
+Tagged UI Elements (use #tag number OR cursor center(cx,cy)):
+${elemBlock || '(none detected — try vision_analyze, wait, open_app, scroll, or tap_coordinates)'}
 
 Steps Done So Far:
-${historySummary.slice(-10).join('\n') || '(none)'}
+${historySummary.slice(-12).join('\n') || '(none)'}${repeatedWarning}
 
-Pick the SINGLE best next Android action as JSON.
-- Use "done" when the goal is complete (or answered).
-- Use "ask_user" if login, password, OTP, payment, or user confirmation is required.
-- Never enter passwords, OTPs, PINs, or perform banking/payment actions.`;
+Choose the SINGLE best next autonomous action as JSON.
+INTELLIGENT EXECUTION RULES:
+- Execute the user's agreed instruction end-to-end AUTOMATICALLY without unnecessary questions.
+- Understand what is on screen (e.g., home screen, WhatsApp chat list, open conversation, search bar, Chrome page, dialog).
+- For WhatsApp / Telegram / Instagram / Messages chats:
+  1. Use open_app ("com.whatsapp" / "org.telegram.messenger" / etc.) if not already open.
+  2. Tap the Search icon or contact row matching the requested person.
+  3. Read visible messages carefully to understand context before replying.
+  4. Use edit_field (mode="replace") on the message input box ("Message" / "Type a message").
+  5. Tap the Send button (by #tag or desc="Send" or exact center(cx,cy) with tap_coordinates).
+- Use cursor_move to visibly point/highlight before inspecting or when explaining what you see.
+- Use tap_coordinates(x,y) when an icon/button lacks text or tag tap fails.
+- Use wait if an app/chat/page is still loading.
+- Use "done" ONLY once the goal is truly verified as complete on screen.
+- Use "ask_user" ONLY if a recipient/message is genuinely ambiguous or if login, password, OTP, PIN, or banking/payment confirmation is required.`;
 
       const imgParts = parseDataUrlParts(frameDataUrl);
-      const inputPayload: any = imgParts
-        ? [
-            { type: 'text', text: prompt },
-            { type: 'image', data: imgParts.data, mime_type: imgParts.mimeType }
-          ]
-        : prompt;
+      const plannerSchema = {
+        type: 'object',
+        properties: {
+          thought: { type: 'string' },
+          action: {
+            type: 'string',
+            enum: [
+              'tap',
+              'tap_coordinates',
+              'cursor_move',
+              'edit_field',
+              'input_text',
+              'scroll',
+              'swipe',
+              'press_back',
+              'press_home',
+              'open_recents',
+              'open_app',
+              'open_url',
+              'chrome_navigate',
+              'chrome_click',
+              'chrome_input',
+              'chrome_scroll',
+              'wait',
+              'done',
+              'ask_user'
+            ]
+          },
+          tag: { type: 'integer' },
+          x: { type: 'number' },
+          y: { type: 'number' },
+          startX: { type: 'number' },
+          startY: { type: 'number' },
+          endX: { type: 'number' },
+          endY: { type: 'number' },
+          label: { type: 'string' },
+          text: { type: 'string' },
+          contentDescription: { type: 'string' },
+          editMode: { type: 'string', enum: ['replace', 'append', 'clear'] },
+          direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+          packageName: { type: 'string' },
+          url: { type: 'string' },
+          summary: { type: 'string' }
+        },
+        required: ['thought', 'action']
+      };
 
-      let interaction: any;
-      try {
-        interaction = await ai.interactions.create({
-          model: 'gemini-helium',
-          input: inputPayload,
-          system_instruction:
-            'You are Vixora Android Device Agent. Control the user’s phone safely with tagged UI actions and visual cursor feedback. Output strictly valid JSON matching the schema.',
-          generation_config: { thinking_level: 'low' },
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                thought: { type: 'string' },
-                action: {
-                  type: 'string',
-                  enum: [
-                    'tap',
-                    'edit_field',
-                    'scroll',
-                    'swipe',
-                    'press_back',
-                    'press_home',
-                    'open_app',
-                    'open_url',
-                    'chrome_navigate',
-                    'done',
-                    'ask_user'
-                  ]
-                },
-                tag: { type: 'integer' },
-                text: { type: 'string' },
-                editMode: { type: 'string', enum: ['replace', 'append', 'clear'] },
-                direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
-                packageName: { type: 'string' },
-                url: { type: 'string' },
-                summary: { type: 'string' }
-              },
-              required: ['thought', 'action']
-            }
-          }
-        });
-      } catch {
-        interaction = await ai.interactions.create({
-          model: 'gemini-helium',
-          input: prompt,
-          system_instruction:
-            'You are Vixora Android Device Agent. Output strictly valid JSON matching the schema.',
-          generation_config: { thinking_level: 'low' },
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                thought: { type: 'string' },
-                action: {
-                  type: 'string',
-                  enum: ['tap', 'edit_field', 'scroll', 'press_back', 'press_home', 'open_app', 'open_url', 'done', 'ask_user']
-                },
-                tag: { type: 'integer' },
-                text: { type: 'string' },
-                editMode: { type: 'string', enum: ['replace', 'append', 'clear'] },
-                direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
-                packageName: { type: 'string' },
-                url: { type: 'string' },
-                summary: { type: 'string' }
-              },
-              required: ['thought', 'action']
-            }
-          }
-        });
-      }
+      const routed = await generateRoutedTextOrJson({
+        prompt,
+        image: imgParts ? { data: imgParts.data, mimeType: imgParts.mimeType } : null,
+        systemInstruction:
+          'You are Vixora Autonomous Android Agent. You visually understand phone screens, reason about context (including WhatsApp and social chats), aim the visual orange cursor precisely, type, scroll, and click to complete the user’s agreed task automatically. Never enter passwords, OTPs, PINs, or perform banking/payment transfers. Output strictly valid JSON matching the schema.',
+        jsonSchema: plannerSchema,
+        expectJson: true,
+        thinkingLevel: 'low'
+      });
 
-      const plan = JSON.parse((interaction.output_text || '{}').trim());
+      const plan = JSON.parse(routed.text.trim());
       if (plan.action === 'done') {
-        const msg = cleanMetaString(plan.summary || plan.thought, 260) || 'Task finished.';
+        const msg = cleanMetaString(plan.summary || plan.thought, 280) || 'Task finished.';
         task.steps.push({ index: step, action: 'done', summary: msg, status: 'ok', timestamp: new Date().toISOString() });
         task.status = 'completed';
         task.lastSummary = msg;
@@ -1719,10 +1772,19 @@ Pick the SINGLE best next Android action as JSON.
           role: 'assistant',
           text: `Done: ${msg}`,
           channel: 'task',
-          actionBadge: 'Task Completed',
+          actionBadge: `Task Completed (${routed.providerLabel})`,
           taskId: task.id
         });
         break;
+      }
+
+      if (plan.action === 'wait') {
+        const msg = cleanMetaString(plan.summary || plan.thought, 180) || 'Waiting for screen to finish loading...';
+        task.steps.push({ index: step, action: 'wait', summary: msg, status: 'ok', timestamp: new Date().toISOString() });
+        task.lastSummary = msg;
+        syncAndroidTasks();
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
       }
 
       if (plan.action === 'ask_user') {
@@ -1764,11 +1826,27 @@ Pick the SINGLE best next Android action as JSON.
 
       const cmdParams: Record<string, any> = {};
       if (typeof plan.tag === 'number') cmdParams.tag = plan.tag;
+      if (typeof plan.x === 'number') cmdParams.x = plan.x;
+      if (typeof plan.y === 'number') cmdParams.y = plan.y;
+      if (typeof plan.startX === 'number') cmdParams.startX = plan.startX;
+      if (typeof plan.startY === 'number') cmdParams.startY = plan.startY;
+      if (typeof plan.endX === 'number') cmdParams.endX = plan.endX;
+      if (typeof plan.endY === 'number') cmdParams.endY = plan.endY;
+      if (typeof plan.label === 'string' && plan.label.trim()) cmdParams.label = plan.label.trim().slice(0, 24);
       if (typeof plan.text === 'string') cmdParams.text = plan.text;
+      if (typeof plan.contentDescription === 'string' && plan.contentDescription.trim()) {
+        cmdParams.contentDescription = plan.contentDescription.trim();
+      }
       if (typeof plan.editMode === 'string') cmdParams.mode = plan.editMode;
       if (typeof plan.direction === 'string') cmdParams.direction = plan.direction;
-      if (typeof plan.packageName === 'string') cmdParams.packageName = plan.packageName;
+      if (typeof plan.packageName === 'string' && plan.packageName.trim()) {
+        cmdParams.packageName = resolveFriendlyPackage(plan.packageName);
+      }
       if (typeof plan.url === 'string') cmdParams.url = plan.url;
+
+      const actionKey = `${plan.action}:${cmdParams.tag ?? ''}:${cmdParams.x ?? ''},${cmdParams.y ?? ''}:${cmdParams.packageName ?? ''}:${(cmdParams.text || '').slice(0, 24)}`;
+      recentActionKeys.push(actionKey);
+      if (recentActionKeys.length > 6) recentActionKeys.shift();
 
       let stepStatus: AndroidTaskStep['status'] = 'ok';
       let stepSummary = cleanMetaString(plan.summary || plan.thought || plan.action, 200) || plan.action;
@@ -1791,7 +1869,7 @@ Pick the SINGLE best next Android action as JSON.
       historySummary.push(`${step}. ${plan.action}(${JSON.stringify(cmdParams)}) -> ${stepStatus}: ${stepSummary}`);
       syncAndroidTasks();
 
-      await new Promise((r) => setTimeout(r, 700));
+      await new Promise((r) => setTimeout(r, plan.action === 'open_app' ? 1400 : 650));
     }
 
     if (task.status === 'running') {
@@ -2005,16 +2083,7 @@ async function waitForUserApproval(info: PendingBrowserApproval): Promise<boolea
   });
 }
 
-function createPlannerAi() {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
-  if (!apiKey) {
-    throw new Error('Gemini API key is not configured on the server. Check Settings > Secrets.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-  });
-}
+
 
 export async function runAutonomousBrowserTask(
   goal: string,
@@ -2044,7 +2113,6 @@ export async function runAutonomousBrowserTask(
   };
   broadcastDashboard();
 
-  const ai = createPlannerAi();
   const historySummary: string[] = [];
 
   try {
@@ -2095,53 +2163,48 @@ Decide the SINGLE best next action to accomplish the user goal.
 - Only use http:// or https:// URLs for "navigate" or "open_tab".
 - Never try to type into [SENSITIVE-DO-NOT-TYPE] fields.`;
 
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: planPrompt,
-        system_instruction:
+      const routed = await generateRoutedTextOrJson({
+        prompt: planPrompt,
+        systemInstruction:
           'You are Vixora Chrome Browser Agent. You plan safe, minimal, precise steps to operate the user’s real signed-in Chrome browser. Output strictly valid JSON matching the schema.',
-        generation_config: { thinking_level: 'low' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              thought: { type: 'string' },
-              action: {
-                type: 'string',
-                enum: [
-                  'navigate',
-                  'open_tab',
-                  'switch_tab',
-                  'close_tab',
-                  'click',
-                  'type',
-                  'select',
-                  'scroll',
-                  'press_key',
-                  'extract_text',
-                  'done',
-                  'ask_user'
-                ]
-              },
-              url: { type: 'string' },
-              tabId: { type: 'integer' },
-              idx: { type: 'integer' },
-              selector: { type: 'string' },
-              value: { type: 'string' },
-              pressEnter: { type: 'boolean' },
-              direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] },
-              key: { type: 'string' },
-              finalMessage: { type: 'string' }
+        thinkingLevel: 'low',
+        expectJson: true,
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            thought: { type: 'string' },
+            action: {
+              type: 'string',
+              enum: [
+                'navigate',
+                'open_tab',
+                'switch_tab',
+                'close_tab',
+                'click',
+                'type',
+                'select',
+                'scroll',
+                'press_key',
+                'extract_text',
+                'done',
+                'ask_user'
+              ]
             },
-            required: ['thought', 'action']
-          }
+            url: { type: 'string' },
+            tabId: { type: 'integer' },
+            idx: { type: 'integer' },
+            selector: { type: 'string' },
+            value: { type: 'string' },
+            pressEnter: { type: 'boolean' },
+            direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] },
+            key: { type: 'string' },
+            finalMessage: { type: 'string' }
+          },
+          required: ['thought', 'action']
         }
       });
 
-      const rawText = (interaction.output_text || '').trim();
+      const rawText = routed.text.trim();
       let plan: any;
       try {
         plan = JSON.parse(rawText);

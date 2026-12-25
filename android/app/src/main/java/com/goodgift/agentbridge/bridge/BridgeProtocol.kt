@@ -254,7 +254,7 @@ object BridgeProtocol {
         return JSONObject().apply {
             put("type", "create_task")
             put("goal", goal.trim().take(500))
-            put("maxSteps", maxSteps.coerceIn(1, 15))
+            put("maxSteps", maxSteps.coerceIn(1, 20))
             put("startImmediately", startImmediately)
             if (!scheduledFor.isNullOrBlank()) put("scheduledFor", scheduledFor.trim())
             if (delayMinutes != null && delayMinutes > 0) put("delayMinutes", delayMinutes)

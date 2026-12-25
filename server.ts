@@ -97,6 +97,13 @@ import {
   buildVixoraMcpInfoPayload
 } from './services/vixoraMcpServer';
 import {
+  getAvailableAiProviders,
+  runRoutedToolChatTurn,
+  createAvailableGeminiClient,
+  markGeminiKeyError,
+  markGeminiKeyHealthy
+} from './services/aiRouterService';
+import {
   getBrowserAgentStatus,
   getAndroidBridgeStatus,
   ANDROID_ALLOWED_COMMANDS,
@@ -2349,6 +2356,16 @@ Return JSON in this EXACT schema:
     });
   });
 
+  app.get('/api/ai/providers', (_req, res) => {
+    const providers = getAvailableAiProviders();
+    res.json({
+      ok: true,
+      configuredCount: providers.filter((p) => p.configured).length,
+      availableCount: providers.filter((p) => p.available).length,
+      providers
+    });
+  });
+
   app.post('/api/browser-agent/android/chat', async (req, res) => {
     try {
       const text = String(req.body?.text || '').trim().slice(0, 2000);
@@ -3698,16 +3715,25 @@ Return JSON in this EXACT schema:
     whatsapp: 'com.whatsapp',
     'whatsapp business': 'com.whatsapp.w4b',
     instagram: 'com.instagram.android',
+    messenger: 'com.facebook.orca',
     tiktok: 'com.zhiliaoapp.musically',
     facebook: 'com.facebook.katana',
     twitter: 'com.twitter.android',
     x: 'com.twitter.android',
+    snapchat: 'com.snapchat.android',
+    linkedin: 'com.linkedin.android',
+    discord: 'com.discord',
+    slack: 'com.Slack',
     telegram: 'org.telegram.messenger',
     gmail: 'com.google.android.gm',
+    outlook: 'com.microsoft.office.outlook',
     maps: 'com.google.android.apps.maps',
     'google maps': 'com.google.android.apps.maps',
     settings: 'com.android.settings',
     camera: 'com.sec.android.app.camera',
+    gallery: 'com.sec.android.gallery3d',
+    calendar: 'com.samsung.android.calendar',
+    notes: 'com.samsung.android.app.notes',
     calculator: 'com.sec.android.app.popupcalculator',
     clock: 'com.sec.android.app.clockpackage',
     spotify: 'com.spotify.music',
@@ -3715,6 +3741,7 @@ Return JSON in this EXACT schema:
     'play store': 'com.android.vending',
     phone: 'com.samsung.android.dialer',
     messages: 'com.google.android.apps.messaging',
+    sms: 'com.google.android.apps.messaging',
     contacts: 'com.samsung.android.app.contacts',
     files: 'com.sec.android.app.myfiles'
   };
@@ -4081,19 +4108,7 @@ Return JSON in this EXACT schema:
       agentId: 'vixora_mobile'
     });
 
-    const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
-    if (!apiKey) {
-      const errMsg = 'GEMINI_API_KEY is not configured on the server.';
-      appendAndroidChatMessage({ role: 'assistant', text: errMsg, channel: 'chat', actionBadge: 'Server Config' });
-      input.sendStatus('');
-      return errMsg;
-    }
-
     input.sendStatus('Thinking...');
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-    });
 
     const storedMemories = listStructuredMemories({ limit: 12 });
     const mcpSummary = formatMcpServersForPrompt();
@@ -4103,86 +4118,44 @@ Return JSON in this EXACT schema:
       .map((m) => `${m.role === 'user' ? 'User' : 'Vixora'}: ${m.text}`)
       .join('\n');
 
-    const systemInstruction = `You are Vixora (Visora AI), running natively inside the user's Android Mobile Bridge app.
+    const systemInstruction = `You are Vixora (Visora AI), an intelligent autonomous AI agent running natively inside the user's Android Mobile Bridge app.
 Current server time (ISO): ${new Date().toISOString()}
 Phone bridge status: ${androidStatus.connected ? `CONNECTED (${androidStatus.label || androidStatus.model || 'Android'}, Accessibility: ${androidStatus.accessibilityEnabled ? 'ON' : 'OFF'}, Emergency Stop: ${androidStatus.emergencyStop ? 'ACTIVE' : 'OFF'}, Screen: ${androidStatus.lastScreen?.packageName || 'idle'})` : 'OFFLINE'}
 Connected MCP Servers: ${mcpSummary}
 Relevant Memories: ${formatMemoriesForPrompt(storedMemories)}
 
-REAL-TIME EXECUTION & SCHEDULING RULES (CRITICAL):
-- Execute single actions immediately in real time using 'controlAndroidDevice' (tap, edit_field, vision_analyze, tag_screen, open_app, open_url, scroll, chrome_*).
-- For multi-step goals, call 'controlAndroidDevice' with action='create_task' and taskGoal. It runs IMMEDIATELY in real time by default!
-- NEVER schedule a task unless the user EXPLICITLY tells you a future time or delay (e.g., "at 3:30 PM", "tomorrow at 9am", "in 10 minutes"). Only then pass 'scheduledFor' (ISO-8601) or 'delayMinutes'.
-- If an action needs user confirmation, preference, or clarification, call 'askUserVerification' so the user can verify directly on the mobile app in real time!
+AUTONOMOUS EXECUTION & INTELLIGENCE RULES:
+- Once the user gives you an instruction and agrees on it, perform it AUTOMATICALLY end-to-end without stopping unnecessarily to ask permission for every tap or step.
+- For quick single actions (open WhatsApp, inspect/tag screen, vision_analyze, cursor_move, tap, tap_coordinates, edit_field, scroll, open_url, chrome_*), execute IMMEDIATELY in real time using 'controlAndroidDevice'.
+- For multi-step goals (including opening WhatsApp/Telegram/Instagram/Messages, finding a contact, reading visible messages, typing a reply, and clicking Send with the visual cursor), call 'controlAndroidDevice' with action='create_task' and a clear detailed 'taskGoal' (up to 15 steps). It starts AUTOMATICALLY in real time right away!
+- NEVER schedule a task unless the user EXPLICITLY requests a future time or delay. Only then pass 'scheduledFor' (ISO-8601) or 'delayMinutes'.
+- Use 'vision_analyze' whenever you need to understand what is on the screen, read a chat thread, identify icons, or find exact #tag and cursor (cx, cy) coordinates.
+- Call 'askUserVerification' ONLY when the user's intent, recipient, or message is genuinely ambiguous, or when a sensitive/irreversible action needs approval.
 - Banking, wallet, password, OTP, and PIN inputs are strictly protected and blocked.
 - Reply warmly, concisely, and naturally without asterisks (*).`;
 
     try {
-      const historyInput: any[] = [
-        {
-          type: 'user_input',
-          content: [
-            {
-              type: 'text',
-              text: `Recent mobile conversation:\n${recentChat}\n\nLatest user message:\n${cleanText}`
-            }
-          ]
-        }
-      ];
+      const routed = await runRoutedToolChatTurn({
+        userPrompt: `Recent mobile conversation:\n${recentChat}\n\nLatest user message:\n${cleanText}`,
+        systemInstruction,
+        tools: ANDROID_CHAT_TOOLS,
+        onStatus: (statusText) => input.sendStatus(statusText),
+        maxRounds: 6,
+        executeTool: async (callName, callArgs) => executeServerVixoraTool(callName, callArgs, 'chat')
+      });
 
-      let lastActionBadge: string | null = null;
-      let finalReply = '';
-
-      for (let round = 0; round < 5; round++) {
-        const interaction: any = await ai.interactions.create({
-          model: 'gemini-helium',
-          input: historyInput,
-          system_instruction: systemInstruction,
-          tools: ANDROID_CHAT_TOOLS,
-          generation_config: { thinking_level: 'low' },
-          store: false
-        });
-
-        const steps: any[] = Array.isArray(interaction.steps) ? interaction.steps : [];
-        const fnCalls = steps.filter((s) => s.type === 'function_call');
-        if (fnCalls.length === 0) {
-          finalReply = (interaction.output_text || '').trim();
-          break;
-        }
-
-        const resultSteps: any[] = [];
-        for (const call of fnCalls) {
-          const callName = String(call.name || '');
-          const callArgs = (call.arguments || {}) as Record<string, any>;
-          const label = callName === 'controlAndroidDevice' ? `Android: ${callArgs.action || 'action'}` : callName;
-          lastActionBadge = label;
-          input.sendStatus(`Running ${label}...`);
-          let out: Record<string, any>;
-          try {
-            out = await executeServerVixoraTool(callName, callArgs, 'chat');
-          } catch (toolErr: any) {
-            out = { ok: false, error: toolErr?.message || 'Action failed.' };
-          }
-          resultSteps.push({
-            type: 'function_result',
-            call_id: call.id,
-            name: callName,
-            result: JSON.stringify(out).slice(0, 6000)
-          });
-        }
-
-        historyInput.push(...steps, ...resultSteps);
-      }
-
-      if (!finalReply) {
-        finalReply = lastActionBadge ? `Done — ran ${lastActionBadge}.` : 'I am ready whenever you need me!';
-      }
+      const finalReply = routed.reply;
+      const badge = routed.lastActionBadge
+        ? routed.lastActionBadge
+        : routed.providerId !== 'gemini'
+        ? routed.providerLabel
+        : null;
 
       appendAndroidChatMessage({
         role: 'assistant',
         text: finalReply,
         channel: input.channel || 'chat',
-        actionBadge: lastActionBadge
+        actionBadge: badge
       });
       recordConversationTurn({
         channel: input.channel === 'voice' ? 'voice' : 'chat',
@@ -4348,15 +4321,16 @@ REAL-TIME EXECUTION & SCHEDULING RULES (CRITICAL):
         isStarting = true;
         const isReconnect = Boolean(msg.isReconnect);
 
-        const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
-        if (!apiKey) {
+        const liveClientEntry = createAvailableGeminiClient({ apiVersion: 'v1beta' });
+        if (!liveClientEntry) {
           sendToClient({
             type: 'error',
-            message: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.'
+            message: 'No Gemini API key is configured on the server for Live Voice. Add GEMINI_API_KEY (or GOOGLE_API_KEY) in Settings > Secrets.'
           });
           clientWs.close();
           return;
         }
+        const liveKeyId = liveClientEntry.keyId;
 
         const userFullName = typeof msg.userFullName === 'string' && msg.userFullName.trim() ? msg.userFullName.trim() : 'Creator';
         const voiceName = typeof msg.voiceName === 'string' && msg.voiceName.trim() ? msg.voiceName.trim() : 'Kore';
@@ -4431,11 +4405,7 @@ CALL INITIATION RULE:
 When the live session connects, speak FIRST! Greet ${userFullName} warmly in your signature intelligent, energetic Nigerian Vixora voice${hasPreviousConversation ? ', briefly acknowledge that you remember your last conversation together (mentioning the key topic naturally in one short sentence without reading transcripts verbatim), and ask if they want to continue from there or start something new.' : ' and ask how you can help today.'}`;
 
         try {
-          const liveAi = new GoogleGenAI({
-            apiKey,
-            apiVersion: 'v1beta',
-            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
-          });
+          const liveAi = liveClientEntry.ai;
 
           const connectLive = async (liveModelName: string) =>
             liveAi.live.connect({
@@ -4617,6 +4587,7 @@ When the live session connects, speak FIRST! Greet ${userFullName} warmly in you
             return;
           }
 
+          markGeminiKeyHealthy(liveKeyId);
           liveSession = session;
           try {
             session.sendClientContent({
@@ -4638,6 +4609,7 @@ When the live session connects, speak FIRST! Greet ${userFullName} warmly in you
             });
           } catch {}
         } catch (connectErr: any) {
+          markGeminiKeyError(liveKeyId, connectErr);
           console.error('[Live API connect failure]:', connectErr?.message || connectErr);
           sendToClient({
             type: 'error',
