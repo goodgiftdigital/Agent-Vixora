@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   ArrowDown,
   ArrowUp,
@@ -12,13 +13,16 @@ import {
   KeyRound,
   Lock,
   Monitor,
+  Pause,
   Play,
   Power,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Square,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -131,7 +135,29 @@ interface AndroidBridgeStatus {
     updatedAt: string;
   } | null;
   lastFrameDataUrl?: string | null;
+  lastVisionSummary?: string | null;
   pairedAndroidCount: number;
+}
+
+interface AndroidDeviceTaskStep {
+  index: number;
+  action: string;
+  summary: string;
+  status: 'ok' | 'error' | 'blocked';
+  timestamp: string;
+}
+
+interface AndroidDeviceTaskItem {
+  id: string;
+  goal: string;
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed';
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  lastSummary: string;
+  error?: string | null;
+  maxSteps: number;
+  steps: AndroidDeviceTaskStep[];
 }
 
 const VIXORA_AGENT_PUBLIC_URL = 'https://agentvixora.ai.studio';
@@ -154,6 +180,7 @@ const DEFAULT_ANDROID_STATE: AndroidBridgeStatus = {
   lastPingAt: null,
   lastScreen: null,
   lastFrameDataUrl: null,
+  lastVisionSummary: null,
   pairedAndroidCount: 0,
 };
 
@@ -167,6 +194,7 @@ interface BrowserAgentState {
   pairedDeviceCount: number;
   pairedDevices: PairedDeviceSummary[];
   android: AndroidBridgeStatus;
+  androidTasks: AndroidDeviceTaskItem[];
   pairingCode: string | null;
   pairingCodeExpiresAt: string | null;
   confirmMode: 'sensitive' | 'every';
@@ -221,6 +249,7 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
     pairedDeviceCount: 0,
     pairedDevices: [],
     android: DEFAULT_ANDROID_STATE,
+    androidTasks: [],
     pairingCode: null,
     pairingCodeExpiresAt: null,
     confirmMode: 'sensitive',
@@ -245,6 +274,15 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
   const [isCapturing, setIsCapturing] = useState(false);
   const [isResolvingApproval, setIsResolvingApproval] = useState(false);
   const [showAndroidWizard, setShowAndroidWizard] = useState(true);
+  const [pairUri, setPairUri] = useState<string | null>(null);
+  const [pairQrDataUrl, setPairQrDataUrl] = useState<string | null>(null);
+  const [pairTargetUrl, setPairTargetUrl] = useState<string>(VIXORA_AGENT_PUBLIC_URL);
+  const [androidTaskGoal, setAndroidTaskGoal] = useState('');
+  const [isRunningVision, setIsRunningVision] = useState(false);
+  const [visionOutput, setVisionOutput] = useState<string | null>(null);
+  const [editTagInput, setEditTagInput] = useState('');
+  const [editTextInput, setEditTextInput] = useState('');
+  const [editModeInput, setEditModeInput] = useState<'replace' | 'append' | 'clear'>('replace');
   const wsRef = useRef<WebSocket | null>(null);
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -272,6 +310,7 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
       android: data.android
         ? { ...DEFAULT_ANDROID_STATE, ...data.android }
         : DEFAULT_ANDROID_STATE,
+      androidTasks: Array.isArray(data.androidTasks) ? data.androidTasks : [],
       pairingCode: data.pairingCode || null,
       pairingCodeExpiresAt: data.pairingCodeExpiresAt || null,
       confirmMode: data.confirmMode === 'every' ? 'every' : 'sensitive',
@@ -287,6 +326,9 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
       pendingApproval: data.pendingApproval || null,
       logs: Array.isArray(data.logs) ? data.logs : [],
     });
+    if (data.android?.lastVisionSummary) {
+      setVisionOutput(data.android.lastVisionSummary);
+    }
     if (data.playwright?.currentUrl && /^https?:\/\//i.test(data.playwright.currentUrl)) {
       setPwUrlInput((prev) => (prev ? prev : data.playwright.currentUrl));
     }
@@ -341,6 +383,14 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
             setStatus((prev) => ({
               ...prev,
               android: { ...DEFAULT_ANDROID_STATE, ...msg.android },
+            }));
+            if (msg.android.lastVisionSummary) {
+              setVisionOutput(msg.android.lastVisionSummary);
+            }
+          } else if (msg.type === 'android_tasks' && Array.isArray(msg.tasks)) {
+            setStatus((prev) => ({
+              ...prev,
+              androidTasks: msg.tasks,
             }));
           } else if (msg.type === 'log' && msg.entry) {
             setStatus((prev) => ({
@@ -475,24 +525,110 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
     }
   };
 
-  const handleGeneratePairingCode = async () => {
+  const handleGeneratePairingCode = async (targetOverride?: string) => {
     setIsIssuingCode(true);
     setNotice(null);
+    const resolvedTarget = (targetOverride || pairTargetUrl || VIXORA_AGENT_PUBLIC_URL).trim();
     try {
-      const res = await fetch('/api/browser-agent/pair/code', { method: 'POST' });
+      const res = await fetch('/api/browser-agent/pair/code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverUrl: resolvedTarget }),
+      });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data?.error || 'Could not generate pairing code.');
+      const nextUri = data.pairUri || `vixora://pair?server=${encodeURIComponent(resolvedTarget)}&code=${encodeURIComponent(data.code)}`;
       setStatus((prev) => ({
         ...prev,
         pairingCode: data.code,
         pairingCodeExpiresAt: data.expiresAt,
       }));
-      setNotice({ type: 'ok', text: `Pairing code ${data.code} generated — valid for 10 minutes.` });
+      setPairUri(nextUri);
+      try {
+        const qrUrl = await QRCode.toDataURL(nextUri, { width: 200, margin: 1, color: { dark: '#0f172a', light: '#ffffff' } });
+        setPairQrDataUrl(qrUrl);
+      } catch {
+        setPairQrDataUrl(null);
+      }
+      setNotice({ type: 'ok', text: `Auto-connect QR & code ${data.code} ready — scan or tap Open in Android App!` });
     } catch (err: any) {
       setNotice({ type: 'err', text: err?.message || 'Failed generating pairing code.' });
     } finally {
       setIsIssuingCode(false);
     }
+  };
+
+  const handleAndroidCommand = async (command: string, params: Record<string, any> = {}) => {
+    setNotice(null);
+    try {
+      const res = await fetch('/api/browser-agent/android/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command, params, source: 'direct' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data?.error || `Android "${command}" failed.`);
+      setNotice({ type: 'ok', text: `Android "${command}" executed.` });
+    } catch (err: any) {
+      setNotice({ type: 'err', text: err?.message || `Android "${command}" failed.` });
+    }
+  };
+
+  const handleRunAndroidVision = async () => {
+    setIsRunningVision(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/browser-agent/android/vision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ showTags: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data?.error || 'Vision scan failed.');
+      setVisionOutput(data.summary);
+      setNotice({ type: 'ok', text: `Vision analyzed ${data.tagCount || 0} elements${data.usedScreenFrame ? ' (with screen frame)' : ''}.` });
+    } catch (err: any) {
+      setNotice({ type: 'err', text: err?.message || 'Vision scan failed.' });
+    } finally {
+      setIsRunningVision(false);
+    }
+  };
+
+  const handleCreateAndroidTask = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const clean = androidTaskGoal.trim();
+    if (!clean) return;
+    setNotice(null);
+    try {
+      const res = await fetch('/api/browser-agent/android/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal: clean, createdBy: 'web', startImmediately: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data?.error || 'Could not create task.');
+      setAndroidTaskGoal('');
+      if (Array.isArray(data.tasks)) {
+        setStatus((prev) => ({ ...prev, androidTasks: data.tasks }));
+      }
+      setNotice({ type: 'ok', text: 'Android task created and running with Vixora Vision.' });
+    } catch (err: any) {
+      setNotice({ type: 'err', text: err?.message || 'Could not create task.' });
+    }
+  };
+
+  const handleControlAndroidTask = async (taskId: string, action: 'resume' | 'pause' | 'stop' | 'delete') => {
+    try {
+      const res = await fetch(`/api/browser-agent/android/tasks/${encodeURIComponent(taskId)}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (Array.isArray(data.tasks)) {
+        setStatus((prev) => ({ ...prev, androidTasks: data.tasks }));
+      }
+    } catch {}
   };
 
   const handleRevokeAll = async () => {
@@ -1163,7 +1299,7 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
                 <p className="font-black uppercase text-[10px] text-sky-500">3. Pair with Code</p>
                 <button
                   type="button"
-                  onClick={handleGeneratePairingCode}
+                  onClick={() => handleGeneratePairingCode()}
                   disabled={isIssuingCode}
                   className="w-full py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
@@ -1380,12 +1516,12 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleGeneratePairingCode}
+              onClick={() => handleGeneratePairingCode()}
               disabled={isIssuingCode}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E67E22] hover:bg-[#cf6d17] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              {isIssuingCode ? 'Generating...' : 'Pair Android'}
+              {isIssuingCode ? 'Generating...' : 'Generate & Auto-Connect'}
             </button>
             {status.android.connected && (
               <button
@@ -1413,21 +1549,241 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
         </div>
 
         {status.pairingCode && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#E67E22]/10 border border-[#E67E22]/30 text-xs">
-            <span>
-              Pairing Code (valid 10 min):{' '}
-              <strong className="font-mono tracking-widest text-[#E67E22]">{status.pairingCode}</strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => handleCopy('android_pair_code', status.pairingCode || '')}
-              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#E67E22] cursor-pointer"
-            >
-              {copiedKey === 'android_pair_code' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-              Copy
-            </button>
+          <div className={`p-3.5 rounded-xl border border-[#E67E22]/35 bg-[#E67E22]/10 flex flex-col sm:flex-row items-center gap-4`}>
+            {pairQrDataUrl && (
+              <img
+                src={pairQrDataUrl}
+                alt="Scan with Android phone to auto-connect"
+                className="w-32 h-32 rounded-xl bg-white p-1.5 border border-[#E67E22]/30 shrink-0"
+              />
+            )}
+            <div className="space-y-2 flex-1 min-w-0 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold">Code (10 min):</span>
+                <strong className="font-mono tracking-widest text-base text-[#E67E22]">{status.pairingCode}</strong>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('android_pair_code', status.pairingCode || '')}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#E67E22]/40 text-[10px] font-bold text-[#E67E22] cursor-pointer"
+                >
+                  {copiedKey === 'android_pair_code' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  Copy Code
+                </button>
+              </div>
+              <p className="text-[11px] opacity-80">
+                Scan the QR code, tap <strong>Open in Android App</strong> on your phone, or paste the auto-connect link inside the Android app — URL and code fill and pair automatically.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {pairUri && (
+                  <>
+                    <a
+                      href={pairUri}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#E67E22] hover:bg-[#cf6d17] text-white text-[11px] font-bold"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Open in Android App
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('android_pair_uri', pairUri)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/20 text-[11px] font-semibold cursor-pointer"
+                    >
+                      {copiedKey === 'android_pair_uri' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                      Copy Auto-Connect Link
+                    </button>
+                  </>
+                )}
+                {serverOrigin && serverOrigin !== VIXORA_AGENT_PUBLIC_URL && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextTarget = pairTargetUrl === VIXORA_AGENT_PUBLIC_URL ? serverOrigin : VIXORA_AGENT_PUBLIC_URL;
+                      setPairTargetUrl(nextTarget);
+                      handleGeneratePairingCode(nextTarget);
+                    }}
+                    className="px-2 py-1.5 rounded-lg border border-white/15 text-[10px] font-semibold cursor-pointer"
+                  >
+                    Target: {pairTargetUrl === VIXORA_AGENT_PUBLIC_URL ? 'agentvixora.ai.studio' : 'This Preview'}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
+
+        {/* Vision, Screen Tags, Cursor & Field Editor */}
+        {status.android.connected && (
+          <div className={`p-3.5 rounded-xl border space-y-3 ${subCardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-bold flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-[#E67E22]" />
+                Vixora Vision, Screen Tags &amp; Live Cursor
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleAndroidCommand('tag_screen', { showOverlay: true })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#E67E22]/15 border border-[#E67E22]/35 text-[#E67E22] text-[10px] font-bold cursor-pointer"
+                >
+                  <Tag className="w-3 h-3" />
+                  Tag Screen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAndroidCommand('clear_tags')}
+                  className="px-2.5 py-1 rounded-lg border border-white/15 text-[10px] font-semibold cursor-pointer"
+                >
+                  Clear Tags
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRunAndroidVision}
+                  disabled={isRunningVision}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600/20 border border-emerald-500/35 text-emerald-400 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  {isRunningVision ? 'Analyzing...' : 'Vision Analyze'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAndroidCommand('cursor_hide')}
+                  className="px-2.5 py-1 rounded-lg border border-white/15 text-[10px] font-semibold cursor-pointer"
+                >
+                  Hide Cursor
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-[11px]">
+              <input
+                type="text"
+                value={editTagInput}
+                onChange={(e) => setEditTagInput(e.target.value.replace(/[^\d]/g, '').slice(0, 3))}
+                placeholder="Tag #"
+                className={`sm:col-span-2 px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+              />
+              <select
+                value={editModeInput}
+                onChange={(e) => setEditModeInput(e.target.value as any)}
+                className={`sm:col-span-2 px-2 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+              >
+                <option value="replace">Replace</option>
+                <option value="append">Append</option>
+                <option value="clear">Clear</option>
+              </select>
+              <input
+                type="text"
+                value={editTextInput}
+                onChange={(e) => setEditTextInput(e.target.value)}
+                placeholder="New text for tagged field..."
+                disabled={editModeInput === 'clear'}
+                className={`sm:col-span-6 px-2.5 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const params: Record<string, any> = { mode: editModeInput };
+                  if (editTagInput) params.tag = Number(editTagInput);
+                  if (editModeInput !== 'clear') params.text = editTextInput;
+                  handleAndroidCommand('edit_field', params);
+                }}
+                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-[#E67E22] hover:bg-[#cf6d17] text-white text-[11px] font-bold cursor-pointer"
+              >
+                Edit Field
+              </button>
+            </div>
+
+            {visionOutput && (
+              <div className="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 text-[11px] whitespace-pre-wrap leading-relaxed">
+                {visionOutput}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Autonomous Android Agent Task Manager */}
+        <div className={`p-3.5 rounded-xl border space-y-3 ${subCardBg}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[#E67E22]" />
+              Android Agent Tasks ({status.androidTasks.length})
+            </span>
+          </div>
+          <form onSubmit={handleCreateAndroidTask} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={androidTaskGoal}
+              onChange={(e) => setAndroidTaskGoal(e.target.value)}
+              placeholder="e.g. Open Chrome, search Goodgift Digital, and summarize the top result"
+              className={`flex-1 px-3 py-1.5 rounded-lg border text-xs outline-none ${inputCls}`}
+            />
+            <button
+              type="submit"
+              disabled={!androidTaskGoal.trim() || !status.android.connected}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E67E22] hover:bg-[#cf6d17] text-white text-xs font-bold cursor-pointer disabled:opacity-45"
+            >
+              <Play className="w-3 h-3" />
+              Create &amp; Run
+            </button>
+          </form>
+
+          {status.androidTasks.length > 0 && (
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+              {status.androidTasks.slice(0, 10).map((t) => (
+                <div key={t.id} className="p-2.5 rounded-lg border border-white/10 bg-black/15 space-y-1.5 text-[11px]">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold">{t.goal}</p>
+                      <p className="text-[10px] opacity-65">{t.lastSummary || t.status} • {t.steps.length} step(s)</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#E67E22]/15 text-[#E67E22]">
+                        {t.status}
+                      </span>
+                      {t.status === 'running' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleControlAndroidTask(t.id, 'pause')}
+                            className="p-1 rounded border border-amber-500/30 text-amber-400 cursor-pointer"
+                            title="Pause"
+                          >
+                            <Pause className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleControlAndroidTask(t.id, 'stop')}
+                            className="p-1 rounded border border-red-500/30 text-red-400 cursor-pointer"
+                            title="Stop"
+                          >
+                            <Square className="w-3 h-3" />
+                          </button>
+                        </>
+                      ) : t.status !== 'completed' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleControlAndroidTask(t.id, 'resume')}
+                          className="p-1 rounded border border-emerald-500/30 text-emerald-400 cursor-pointer"
+                          title="Run"
+                        >
+                          <Play className="w-3 h-3" />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => handleControlAndroidTask(t.id, 'delete')}
+                        className="p-1 rounded border border-white/15 opacity-70 hover:text-red-400 cursor-pointer"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
           <div className={`p-3 rounded-xl border ${subCardBg}`}>
@@ -1506,10 +1862,10 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
 
                 <div className={`p-2.5 rounded-lg border ${status.android.connected ? 'border-emerald-500/35 bg-emerald-500/5' : status.pairingCode ? 'border-[#E67E22]/40 bg-[#E67E22]/5' : 'border-white/10'}`}>
                   <p className="font-bold text-[10px] uppercase text-[#E67E22]">
-                    2. Generate Code &amp; Pair {status.android.connected ? '✓' : ''}
+                    2. One-Tap Auto-Connect {status.android.connected ? '✓' : ''}
                   </p>
                   <p className="opacity-80 mt-0.5">
-                    Click <strong>Pair Android</strong> above, enter the 6-digit code in the Android Setup Wizard (Step 2), and tap <strong>Pair Phone Now</strong>.
+                    Click <strong>Generate &amp; Auto-Connect</strong> above, then scan the QR code or tap <strong>Open in Android App</strong> — the app auto-fills the URL and 6-digit code and connects automatically.
                   </p>
                 </div>
 
@@ -1524,10 +1880,10 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
 
                 <div className={`p-2.5 rounded-lg border ${status.android.connected && status.android.accessibilityEnabled ? 'border-emerald-500/35 bg-emerald-500/5' : 'border-white/10'}`}>
                   <p className="font-bold text-[10px] uppercase text-[#E67E22]">
-                    4. Use with Voice &amp; Chat
+                    4. Vision, Cursor, Tags &amp; Tasks
                   </p>
                   <p className="opacity-80 mt-0.5">
-                    Ask Vixora Live Voice or Text Chat: <em>&ldquo;Check my Android phone status&rdquo;</em>, <em>&ldquo;What is on my phone screen?&rdquo;</em>, <em>&ldquo;Open YouTube on my phone&rdquo;</em>, or <em>&ldquo;Emergency stop my Android phone&rdquo;</em>.
+                    Use the <strong>Agent</strong> tab inside the Android app, the panels above, or ask Vixora Voice/Chat: <em>&ldquo;Analyze my phone screen with Vision&rdquo;</em>, <em>&ldquo;Tag everything on screen&rdquo;</em>, <em>&ldquo;Edit tag #3 to say Hello&rdquo;</em>, or <em>&ldquo;Create a task on my phone&rdquo;</em>.
                   </p>
                 </div>
               </div>

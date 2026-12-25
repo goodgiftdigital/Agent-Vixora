@@ -116,6 +116,8 @@ class SecureCredentialStore(context: Context) {
             .putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnect)
             .putBoolean(KEY_CONFIRM_SENSITIVE, settings.confirmSensitiveActions)
             .putBoolean(KEY_CAPTURE_OPT_IN, settings.screenCaptureOptIn)
+            .putBoolean(KEY_VISUAL_CURSOR, settings.showVisualCursor)
+            .putBoolean(KEY_SCREEN_TAGS, settings.showScreenTags)
             .putInt(KEY_HEARTBEAT_SEC, settings.heartbeatIntervalSec.coerceIn(15, 120))
             .apply()
     }
@@ -125,6 +127,8 @@ class SecureCredentialStore(context: Context) {
             autoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true),
             confirmSensitiveActions = prefs.getBoolean(KEY_CONFIRM_SENSITIVE, true),
             screenCaptureOptIn = prefs.getBoolean(KEY_CAPTURE_OPT_IN, false),
+            showVisualCursor = prefs.getBoolean(KEY_VISUAL_CURSOR, true),
+            showScreenTags = prefs.getBoolean(KEY_SCREEN_TAGS, true),
             heartbeatIntervalSec = prefs.getInt(KEY_HEARTBEAT_SEC, 25).coerceIn(15, 120)
         )
     }
@@ -163,6 +167,8 @@ class SecureCredentialStore(context: Context) {
         private const val KEY_AUTO_RECONNECT = "opt_auto_reconnect"
         private const val KEY_CONFIRM_SENSITIVE = "opt_confirm_sensitive"
         private const val KEY_CAPTURE_OPT_IN = "opt_capture_opt_in"
+        private const val KEY_VISUAL_CURSOR = "opt_visual_cursor"
+        private const val KEY_SCREEN_TAGS = "opt_screen_tags"
         private const val KEY_HEARTBEAT_SEC = "opt_heartbeat_sec"
         private const val KEY_SETUP_WIZARD_DONE = "opt_setup_wizard_done"
     }

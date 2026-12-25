@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,9 +33,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.goodgift.agentbridge.bridge.PairingLinkParser
 import com.goodgift.agentbridge.model.BridgeUiState
 import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.ui.theme.GgdBorder
@@ -48,13 +51,28 @@ import com.goodgift.agentbridge.ui.theme.GgdTextMuted
 fun PairDeviceScreen(
     state: BridgeUiState,
     onPair: (serverUrl: String, code: String, label: String) -> Unit,
+    onAutoPairLink: (String) -> Boolean = { false },
+    onDismissAutoPairBanner: () -> Unit = {},
     onOpenSetupWizard: () -> Unit = {}
 ) {
+    val clipboard = LocalClipboardManager.current
     var serverUrl by remember(state.serverUrl) {
         mutableStateOf(state.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL })
     }
     var pairingCode by remember { mutableStateOf("") }
     var deviceLabel by remember(state.deviceLabel) { mutableStateOf(state.deviceLabel) }
+    var detectedLink by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        val clipText = clipboard.getText()?.text?.trim().orEmpty()
+        val parsed = PairingLinkParser.parse(clipText)
+        if (parsed != null) {
+            if (!parsed.serverUrl.isNullOrBlank()) serverUrl = parsed.serverUrl
+            if (!parsed.deviceLabel.isNullOrBlank()) deviceLabel = parsed.deviceLabel
+            pairingCode = parsed.code
+            detectedLink = clipText
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -70,10 +88,62 @@ fun PairDeviceScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Pre-connected to $DEFAULT_VIXORA_AGENT_URL. Enter the 6-digit code from the Browser Agent tab.",
+                text = "Tap the QR / Connect link on $DEFAULT_VIXORA_AGENT_URL or paste a code below to auto-connect.",
                 style = MaterialTheme.typography.bodySmall,
                 color = GgdTextMuted
             )
+        }
+
+        if (!state.autoPairBanner.isNullOrBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = GgdSurface),
+                border = BorderStroke(1.dp, GgdSuccess.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = state.autoPairBanner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GgdSuccess,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedButton(onClick = onDismissAutoPairBanner, border = BorderStroke(1.dp, GgdBorder)) {
+                        Text("Dismiss")
+                    }
+                }
+            }
+        }
+
+        if (!detectedLink.isNullOrBlank() && !state.isPaired) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = GgdSurface),
+                border = BorderStroke(1.dp, GgdOrange),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Pairing link detected in clipboard — fields auto-filled!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GgdOrange,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        onClick = {
+                            val raw = detectedLink.orEmpty()
+                            if (!onAutoPairLink(raw)) {
+                                onPair(serverUrl, pairingCode, deviceLabel)
+                            }
+                            detectedLink = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = GgdOrange),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Auto-Connect Now", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         }
 
         Card(
@@ -86,6 +156,23 @@ fun PairDeviceScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                OutlinedButton(
+                    onClick = {
+                        val clip = clipboard.getText()?.text?.trim().orEmpty()
+                        val parsed = PairingLinkParser.parse(clip)
+                        if (parsed != null) {
+                            if (!parsed.serverUrl.isNullOrBlank()) serverUrl = parsed.serverUrl
+                            if (!parsed.deviceLabel.isNullOrBlank()) deviceLabel = parsed.deviceLabel
+                            pairingCode = parsed.code
+                            onPair(serverUrl, parsed.code, deviceLabel)
+                        }
+                    },
+                    border = BorderStroke(1.dp, GgdOrange),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Paste & Auto-Connect", color = GgdOrange, fontWeight = FontWeight.SemiBold)
+                }
+
                 OutlinedTextField(
                     value = serverUrl,
                     onValueChange = { serverUrl = it },

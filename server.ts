@@ -100,6 +100,7 @@ import {
   getAndroidBridgeStatus,
   ANDROID_ALLOWED_COMMANDS,
   generatePairingCode,
+  buildAndroidPairUri,
   exchangePairingCode,
   revokePairedDevice,
   revokeAllPairedBrowsers,
@@ -111,6 +112,10 @@ import {
   sendBrowserCommand,
   sendAndroidCommand,
   triggerAndroidEmergencyStop,
+  listAndroidTasks,
+  createAndroidTask,
+  controlAndroidTask,
+  analyzeAndroidScreenWithVision,
   runAutonomousBrowserTask,
   setBrowserEngine,
   publishPlaywrightUpdate,
@@ -2164,10 +2169,15 @@ Return JSON in this EXACT schema:
     }
   });
 
-  app.post('/api/browser-agent/pair/code', (_req, res) => {
+  app.post('/api/browser-agent/pair/code', (req, res) => {
     try {
       const issued = generatePairingCode();
-      res.json({ ok: true, ...issued });
+      const rawServerUrl = typeof req.body?.serverUrl === 'string' && req.body.serverUrl.trim()
+        ? req.body.serverUrl.trim()
+        : 'https://agentvixora.ai.studio';
+      const label = typeof req.body?.label === 'string' ? req.body.label.trim() : undefined;
+      const pairUri = buildAndroidPairUri(rawServerUrl, issued.code, label);
+      res.json({ ok: true, ...issued, serverUrl: rawServerUrl, pairUri });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Failed generating pairing code.' });
     }
@@ -2266,6 +2276,56 @@ Return JSON in this EXACT schema:
       res.json({ ok: true, disconnected });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Failed disconnecting Android device.' });
+    }
+  });
+
+  app.get('/api/browser-agent/android/tasks', (_req, res) => {
+    try {
+      res.json({ ok: true, tasks: listAndroidTasks() });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Failed loading Android tasks.' });
+    }
+  });
+
+  app.post('/api/browser-agent/android/tasks', (req, res) => {
+    try {
+      const goal = String(req.body?.goal || '').trim();
+      const maxSteps = Number(req.body?.maxSteps) || 8;
+      const createdBy = ['web', 'android_app', 'voice', 'chat'].includes(String(req.body?.createdBy))
+        ? req.body.createdBy
+        : 'web';
+      const startImmediately = req.body?.startImmediately !== false;
+      const task = createAndroidTask(goal, { maxSteps, createdBy, startImmediately });
+      res.json({ ok: true, task, tasks: listAndroidTasks() });
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Failed creating Android task.' });
+    }
+  });
+
+  app.post('/api/browser-agent/android/tasks/:id/control', (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const action = String(req.body?.action || '').trim().toLowerCase();
+      if (!['start', 'resume', 'pause', 'stop', 'delete'].includes(action)) {
+        return res.status(400).json({ ok: false, error: 'Unsupported task action.' });
+      }
+      const task = controlAndroidTask(id, action as any);
+      res.json({ ok: true, task, tasks: listAndroidTasks() });
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Failed updating Android task.' });
+    }
+  });
+
+  app.post('/api/browser-agent/android/vision', async (req, res) => {
+    try {
+      const prompt = typeof req.body?.prompt === 'string' && req.body.prompt.trim()
+        ? req.body.prompt.trim()
+        : undefined;
+      const showTags = req.body?.showTags !== false;
+      const analysis = await analyzeAndroidScreenWithVision(prompt, showTags);
+      res.json({ ok: true, ...analysis });
+    } catch (err: any) {
+      res.status(400).json({ ok: false, error: err?.message || 'Android Vision analysis failed.' });
     }
   });
 
@@ -3481,7 +3541,7 @@ Return JSON in this EXACT schema:
     {
       name: 'controlAndroidDevice',
       description:
-        'Controls the user’s paired native Android phone (GGD Mobile Bridge with built-in agent URL https://agentvixora.ai.studio) via Android Accessibility APIs. Supports checking status, inspecting the screen, reading visible text, finding elements, tapping buttons/coordinates, scrolling, swiping, entering non-sensitive text, Back/Home/Recents, opening apps, opening URLs, mobile Chrome control, optional consented screen capture frame, Emergency STOP/resume, and opening the pairing setup panel.',
+        'Controls the user’s paired native Android phone (GGD Mobile Bridge with built-in https://agentvixora.ai.studio, visual orange cursor, numbered screen tags, Vision analysis, and task manager). Supports status, Vision screen analysis, tagging/clearing screen boxes, moving/hiding the visual cursor, editing any non-sensitive screen field (replace/append/clear), tapping by #tag or text, scrolling, swiping, opening apps/URLs, mobile Chrome control, creating/listing/pausing/resuming/stopping/deleting autonomous device tasks, Emergency STOP, and setup.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -3492,6 +3552,11 @@ Return JSON in this EXACT schema:
               'open_setup',
               'device_info',
               'inspect_screen',
+              'vision_analyze',
+              'tag_screen',
+              'clear_tags',
+              'cursor_move',
+              'cursor_hide',
               'get_screen_text',
               'find_elements',
               'tap',
@@ -3499,6 +3564,7 @@ Return JSON in this EXACT schema:
               'swipe',
               'scroll',
               'input_text',
+              'edit_field',
               'press_back',
               'press_home',
               'open_recents',
@@ -3511,11 +3577,24 @@ Return JSON in this EXACT schema:
               'chrome_input',
               'request_screen_frame',
               'stop_screen_capture',
+              'create_task',
+              'list_tasks',
+              'pause_task',
+              'resume_task',
+              'stop_task',
+              'delete_task',
               'emergency_stop',
               'resume'
             ]
           },
-          text: { type: Type.STRING, description: 'Text to tap, find, or enter in a non-sensitive field.' },
+          text: { type: Type.STRING, description: 'Text to tap, find, enter, or replace/append in a non-sensitive field.' },
+          editMode: { type: Type.STRING, enum: ['replace', 'append', 'clear'] },
+          tag: { type: Type.NUMBER, description: 'Numbered overlay #tag index from tag_screen or vision_analyze.' },
+          label: { type: Type.STRING, description: 'Short cursor label shown beside the visual pointer.' },
+          prompt: { type: Type.STRING, description: 'Question/instruction for vision_analyze.' },
+          showTags: { type: Type.BOOLEAN, description: 'Draw numbered bounding boxes on the phone screen.' },
+          taskGoal: { type: Type.STRING, description: 'Goal for create_task autonomous device agent.' },
+          taskId: { type: Type.STRING, description: 'Task ID for pause_task/resume_task/stop_task/delete_task.' },
           query: { type: Type.STRING, description: 'Search query for find_elements.' },
           contentDescription: { type: Type.STRING },
           resourceId: { type: Type.STRING },
@@ -3714,7 +3793,7 @@ ALL CONNECTED VIXORA STUDIO CAPABILITIES (100% SYNCED SERVER-SIDE):
 1. Retentive Memory & Learning: Search/recall last conversations ('recallLastConversation'), store/update/delete durable facts across all domains ('manageStructuredMemory', 'learnUserCustomSkill').
 2. Custom MCP Server Integration & Hosted Vixora MCP URL: Connect external custom MCP servers by URL, discover tools, run remote MCP tools, or manage servers ('manageMcpServers'). Vixora also exposes its own built-in custom MCP server at '/mcp' (viewable in the 'mcp' tab) for Claude, ChatGPT, Cursor, and other AI agents.
 3. Paired Chrome Browser Agent ('browser'): Manage ${userFullName}'s real signed-in Chrome tabs, navigate sites, read pages, and execute multi-step tasks via 'controlUserBrowser' (powered by the Vixora Chrome Companion extension paired from /browser).
-4. Native Android Mobile Bridge ('controlAndroidDevice'): Control ${userFullName}'s paired Android phone (https://agentvixora.ai.studio is built into the Android app with an interactive Setup Wizard). Read the screen, find/tap buttons, scroll, swipe, type into non-sensitive fields, press Back/Home/Recents, open apps, control mobile Chrome, capture an optional consented frame, or trigger Emergency STOP. Banking/wallet/password/OTP actions are blocked by safety policy. If not paired, guide them to the Browser Agent tab → Pair Android and the Android Setup Wizard.
+4. Native Android Mobile Bridge ('controlAndroidDevice'): Control ${userFullName}'s paired Android phone (https://agentvixora.ai.studio is built into the Android app with QR/deep-link auto-connect & Setup Wizard). Use Vision ('vision_analyze'), screen element tagging ('tag_screen'/'clear_tags'), visual orange cursor ('cursor_move'/'cursor_hide'), field editing ('edit_field' replace/append/clear), autonomous device task creation & management ('create_task'/'list_tasks'/'pause_task'/'resume_task'/'stop_task'/'delete_task'), tap/scroll/swipe, open apps/URLs, mobile Chrome control, or Emergency STOP. Banking/wallet/password/OTP actions are blocked by safety policy.
 5. Lovable Full-Stack App Builder & Unified Registry: Build full-stack web apps with live Express JSON + persistent server DB endpoints using 'buildCloudRunApp', deploy to Vercel via 'deployToVercel' (auto-registered), build in-app widgets via 'createInAppMiniApp'/'manageInAppMiniApps', and list/register/publish/open ANY app (including Vercel-hosted URLs) via 'manageAppRegistry'.
 6. Custom AI Model Studio (/ai-models): Create, train, publish, or invoke custom AI models via 'manageCustomModels'.
 7. Goodgift Digital Agency & Growth: Open Goodgift Agency Hub or craft PR/advertising campaigns with 'manageGoodgiftAgency', generate promo flyers with 'generateFlyerImage', or generate SEO hooks/tags/titles with 'manageContentGrowth'.

@@ -45,7 +45,29 @@ data class BridgeSettings(
     val autoReconnect: Boolean = true,
     val confirmSensitiveActions: Boolean = true,
     val screenCaptureOptIn: Boolean = false,
+    val showVisualCursor: Boolean = true,
+    val showScreenTags: Boolean = true,
     val heartbeatIntervalSec: Int = 25
+)
+
+data class AndroidTaskStep(
+    val step: Int,
+    val action: String,
+    val thought: String = "",
+    val detail: String = "",
+    val status: String = "ok",
+    val timestamp: String = ""
+)
+
+data class AndroidTaskItem(
+    val id: String,
+    val goal: String,
+    val status: String,
+    val source: String = "android",
+    val finalMessage: String = "",
+    val lastVisionSummary: String = "",
+    val createdAt: String = "",
+    val steps: List<AndroidTaskStep> = emptyList()
 )
 
 const val DEFAULT_VIXORA_AGENT_URL = "https://agentvixora.ai.studio"
@@ -71,8 +93,12 @@ data class BridgeUiState(
     val lastScreen: ScreenSnapshotMeta? = null,
     val settings: BridgeSettings = BridgeSettings(),
     val activityLog: List<ActivityEntry> = emptyList(),
+    val tasks: List<AndroidTaskItem> = emptyList(),
+    val lastVisionSummary: String = "",
+    val isVisionRunning: Boolean = false,
     val isPairingInProgress: Boolean = false,
-    val pairingError: String? = null
+    val pairingError: String? = null,
+    val autoPairBanner: String? = null
 )
 
 data class CommandExecutionResult(

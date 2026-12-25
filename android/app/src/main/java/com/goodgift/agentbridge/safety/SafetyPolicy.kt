@@ -35,6 +35,11 @@ object SafetyPolicy {
         "chrome_input",
         "request_screen_frame",
         "stop_screen_capture",
+        "tag_screen",
+        "clear_tags",
+        "cursor_move",
+        "cursor_hide",
+        "edit_field",
         "device_info"
     )
 
@@ -146,7 +151,7 @@ object SafetyPolicy {
             }
         }
 
-        val mutatingCommands = setOf("tap", "tap_coordinates", "input_text", "chrome_click", "chrome_input", "swipe")
+        val mutatingCommands = setOf("tap", "tap_coordinates", "input_text", "edit_field", "chrome_click", "chrome_input", "swipe")
         if (confirmSensitiveActions && command in mutatingCommands && isSensitivePackage(currentPackage)) {
             return SafetyDecision(false, "Blocked automated interaction inside sensitive app \"$currentPackage\".")
         }
@@ -164,7 +169,7 @@ object SafetyPolicy {
             }
         }
 
-        if (command == "input_text" || command == "chrome_input") {
+        if (command == "input_text" || command == "edit_field" || command == "chrome_input") {
             val text = params["text"]?.toString().orEmpty()
             if (text.length > 4000) {
                 return SafetyDecision(false, "Text input exceeds 4000-character safety limit.")
@@ -172,7 +177,8 @@ object SafetyPolicy {
             val targetHint = listOfNotNull(
                 params["hint"]?.toString(),
                 params["resourceId"]?.toString(),
-                params["contentDescription"]?.toString()
+                params["contentDescription"]?.toString(),
+                params["fieldText"]?.toString()
             ).joinToString(" ")
             if (isSensitiveField(targetHint, null, null, false)) {
                 return SafetyDecision(false, "Blocked entering text into password, OTP, or payment field.")

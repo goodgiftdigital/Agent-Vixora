@@ -1,7 +1,10 @@
 package com.goodgift.agentbridge.bridge
 
+import com.goodgift.agentbridge.model.AndroidTaskItem
+import com.goodgift.agentbridge.model.AndroidTaskStep
 import com.goodgift.agentbridge.model.CommandExecutionResult
 import com.goodgift.agentbridge.model.ScreenSnapshotMeta
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.min
 import kotlin.math.pow
@@ -42,6 +45,53 @@ object BridgeProtocol {
             }
         }
         return IncomingAgentCommand(requestId = requestId, command = command, params = params)
+    }
+
+    fun parseTasksSync(json: JSONObject): List<AndroidTaskItem> {
+        val arr = json.optJSONArray("tasks") ?: return emptyList()
+        val items = mutableListOf<AndroidTaskItem>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val stepsArr = obj.optJSONArray("steps") ?: JSONArray()
+            val steps = mutableListOf<AndroidTaskStep>()
+            for (j in 0 until stepsArr.length()) {
+                val sObj = stepsArr.optJSONObject(j) ?: continue
+                steps.add(
+                    AndroidTaskStep(
+                        index = sObj.optInt("index", j + 1),
+                        action = sObj.optString("action", "step"),
+                        summary = sObj.optString("summary", ""),
+                        status = sObj.optString("status", "ok"),
+                        timestamp = sObj.optString("timestamp", "")
+                    )
+                )
+            }
+            items.add(
+                AndroidTaskItem(
+                    id = obj.optString("id"),
+                    goal = obj.optString("goal"),
+                    status = obj.optString("status", "queued"),
+                    createdBy = obj.optString("createdBy", "app"),
+                    createdAt = obj.optString("createdAt", ""),
+                    updatedAt = obj.optString("updatedAt", ""),
+                    lastSummary = obj.optString("lastSummary", ""),
+                    error = obj.optString("error").takeIf { it.isNotBlank() && it != "null" },
+                    steps = steps,
+                    maxSteps = obj.optInt("maxSteps", 8)
+                )
+            )
+        }
+        return items
+    }
+
+    fun parseVisionResult(json: JSONObject): Pair<Boolean, String> {
+        val ok = json.optBoolean("ok", false)
+        val text = if (ok) {
+            json.optString("summary").ifBlank { "Screen analysis completed." }
+        } else {
+            json.optString("error").ifBlank { "Vision analysis failed." }
+        }
+        return ok to text
     }
 
     fun buildPing(batteryLevel: Int?, networkType: String): String {
@@ -122,6 +172,38 @@ object BridgeProtocol {
         return JSONObject().apply {
             put("type", "screen_frame")
             put("dataUrl", dataUrl)
+        }.toString()
+    }
+
+    fun buildCreateTask(goal: String, maxSteps: Int = 8, startImmediately: Boolean = true): String {
+        return JSONObject().apply {
+            put("type", "create_task")
+            put("goal", goal.trim().take(500))
+            put("maxSteps", maxSteps.coerceIn(1, 15))
+            put("startImmediately", startImmediately)
+            put("createdBy", "android_app")
+        }.toString()
+    }
+
+    fun buildTaskControl(taskId: String, action: String): String {
+        return JSONObject().apply {
+            put("type", "task_control")
+            put("taskId", taskId)
+            put("action", action)
+        }.toString()
+    }
+
+    fun buildListTasks(): String {
+        return JSONObject().apply {
+            put("type", "list_tasks")
+        }.toString()
+    }
+
+    fun buildVisionAnalyze(prompt: String, showTags: Boolean = true): String {
+        return JSONObject().apply {
+            put("type", "vision_analyze")
+            put("prompt", prompt.trim().take(500))
+            put("showTags", showTags)
         }.toString()
     }
 }

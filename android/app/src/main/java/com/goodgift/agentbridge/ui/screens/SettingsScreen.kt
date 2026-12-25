@@ -87,9 +87,21 @@ fun SettingsScreen(
                 )
                 ToggleRow(
                     title = "Allow Optional Screen Capture",
-                    subtitle = "Permit on-demand MediaProjection frames only after explicit Android consent.",
+                    subtitle = "Permit on-demand MediaProjection frames only after explicit Android consent for Vision.",
                     checked = state.settings.screenCaptureOptIn,
                     onCheckedChange = { checked -> onUpdateSettings { it.copy(screenCaptureOptIn = checked) } }
+                )
+                ToggleRow(
+                    title = "Show Visual Agent Cursor",
+                    subtitle = "Display an animated orange pointer, tap ripples, and swipe trails while Vixora operates.",
+                    checked = state.settings.showVisualCursor,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showVisualCursor = checked) } }
+                )
+                ToggleRow(
+                    title = "Show Screen Element Tags",
+                    subtitle = "Draw numbered orange/green bounding boxes when Vixora tags or analyzes the screen.",
+                    checked = state.settings.showScreenTags,
+                    onCheckedChange = { checked -> onUpdateSettings { it.copy(showScreenTags = checked) } }
                 )
             }
         }

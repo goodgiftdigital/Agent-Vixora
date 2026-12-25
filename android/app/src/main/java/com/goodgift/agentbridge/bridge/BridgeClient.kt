@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import com.goodgift.agentbridge.BuildConfig
+import com.goodgift.agentbridge.model.AndroidTaskItem
 import com.goodgift.agentbridge.model.ConnectionState
 import com.goodgift.agentbridge.model.PairedCredentials
 import com.goodgift.agentbridge.safety.SafetyPolicy
@@ -45,7 +46,9 @@ class BridgeClient(
     private val onCommandReceived: (IncomingAgentCommand) -> Unit,
     private val onEmergencyStopSignal: (Boolean) -> Unit,
     private val onHeartbeatAck: () -> Unit,
-    private val onConnectedReady: () -> Unit
+    private val onConnectedReady: () -> Unit,
+    private val onTasksSync: (List<AndroidTaskItem>) -> Unit = {},
+    private val onVisionResult: (Boolean, String) -> Unit = { _, _ -> }
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -209,6 +212,11 @@ class BridgeClient(
             "pong" -> onHeartbeatAck()
             "connected" -> onConnectedReady()
             "emergency_stop" -> onEmergencyStopSignal(json.optBoolean("active", true))
+            "tasks_sync" -> onTasksSync(BridgeProtocol.parseTasksSync(json))
+            "vision_result" -> {
+                val (ok, text) = BridgeProtocol.parseVisionResult(json)
+                onVisionResult(ok, text)
+            }
             "command" -> {
                 val parsed = BridgeProtocol.parseCommand(json) ?: return
                 onCommandReceived(parsed)

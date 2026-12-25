@@ -3193,7 +3193,7 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
   {
     name: 'controlAndroidDevice',
     description:
-      'Controls the user’s paired native Android phone (GGD Mobile Bridge connected to https://agentvixora.ai.studio) using authorized Android Accessibility APIs. Lets Vixora Voice and Chat check phone status, inspect the screen, read visible text, find UI elements, tap buttons/coordinates, scroll, swipe, enter text into non-sensitive fields, press Back/Home/Recents, open apps (by friendly name or packageName), open URLs, interact with mobile Chrome, capture an optional consented frame, trigger/clear Emergency STOP, or open the Android setup panel.',
+      'Controls the user’s paired native Android phone (GGD Mobile Bridge connected to https://agentvixora.ai.studio) with Vixora Vision, numbered screen element tags, an animated orange visual cursor, non-sensitive field editing, and an autonomous device task manager. Lets Vixora Voice and Chat see what is on screen, tag & edit elements by #tag, move the cursor, tap/scroll/swipe, open apps/URLs, control mobile Chrome, create/list/pause/resume/stop/delete phone tasks, trigger Emergency STOP, or open QR/auto-connect pairing.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -3204,6 +3204,11 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
             'open_setup',
             'device_info',
             'inspect_screen',
+            'vision_analyze',
+            'tag_screen',
+            'clear_tags',
+            'cursor_move',
+            'cursor_hide',
             'get_screen_text',
             'find_elements',
             'tap',
@@ -3211,6 +3216,7 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
             'swipe',
             'scroll',
             'input_text',
+            'edit_field',
             'press_back',
             'press_home',
             'open_recents',
@@ -3223,16 +3229,33 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
             'chrome_input',
             'request_screen_frame',
             'stop_screen_capture',
+            'create_task',
+            'list_tasks',
+            'pause_task',
+            'resume_task',
+            'stop_task',
+            'delete_task',
             'emergency_stop',
             'resume'
           ],
           description: 'Android Mobile Bridge action to execute.'
         },
-        text: { type: Type.STRING, description: 'Text to tap, find, or type into a non-sensitive field.' },
+        text: { type: Type.STRING, description: 'Text to tap, find, type, or replace/append in a non-sensitive field.' },
+        editMode: {
+          type: Type.STRING,
+          enum: ['replace', 'append', 'clear'],
+          description: 'How edit_field modifies the target field.'
+        },
+        tag: { type: Type.NUMBER, description: 'Numbered overlay #tag index from tag_screen or vision_analyze.' },
+        label: { type: Type.STRING, description: 'Short label shown next to the visual cursor arrow.' },
+        prompt: { type: Type.STRING, description: 'Question or inspection prompt for vision_analyze.' },
+        showTags: { type: Type.BOOLEAN, description: 'Draw numbered orange/green tag boxes on screen.' },
+        taskGoal: { type: Type.STRING, description: 'Natural-language goal for create_task.' },
+        taskId: { type: Type.STRING, description: 'Task ID for pause_task, resume_task, stop_task, or delete_task.' },
         query: { type: Type.STRING, description: 'Search query for find_elements.' },
         contentDescription: { type: Type.STRING, description: 'Accessibility contentDescription to target.' },
         resourceId: { type: Type.STRING, description: 'Android view resourceId to target.' },
-        index: { type: Type.NUMBER, description: 'Element index returned by inspect_screen/find_elements.' },
+        index: { type: Type.NUMBER, description: 'Element index returned by inspect_screen/tag_screen.' },
         hint: { type: Type.STRING, description: 'Input field hint text when targeting a text field.' },
         submit: { type: Type.BOOLEAN, description: 'Submit/enter after typing text when supported.' },
         direction: {
@@ -3240,8 +3263,8 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
           enum: ['up', 'down', 'left', 'right'],
           description: 'Direction for scroll, swipe, or chrome_scroll.'
         },
-        x: { type: Type.NUMBER, description: 'X screen coordinate for tap_coordinates.' },
-        y: { type: Type.NUMBER, description: 'Y screen coordinate for tap_coordinates.' },
+        x: { type: Type.NUMBER, description: 'X screen coordinate for tap_coordinates or cursor_move.' },
+        y: { type: Type.NUMBER, description: 'Y screen coordinate for tap_coordinates or cursor_move.' },
         startX: { type: Type.NUMBER, description: 'Start X coordinate for swipe.' },
         startY: { type: Type.NUMBER, description: 'Start Y coordinate for swipe.' },
         endX: { type: Type.NUMBER, description: 'End X coordinate for swipe.' },
@@ -3293,7 +3316,7 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
             success: true,
             executedActionName: 'controlAndroidDevice',
             message:
-              'Opened the Browser Agent tab with the Android Mobile Bridge Setup Wizard. Click "Pair Android" to get a 6-digit code, enter it in the Android app (https://agentvixora.ai.studio is already built in), enable Accessibility, and you are ready.'
+              'Opened the Browser Agent tab. Click "Pair Android" to generate a scannable QR code and one-tap vixora://pair auto-connect link that automatically fills and pairs your Android phone.'
           };
         }
 
@@ -3309,7 +3332,7 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
               success: true,
               executedActionName: 'controlAndroidDevice',
               message:
-                'No Android phone is currently connected to Vixora. To connect: open the Android app (built-in URL https://agentvixora.ai.studio), run the Setup Wizard, and pair using the 6-digit code from the Browser Agent tab → Pair Android.',
+                'No Android phone is currently connected to Vixora. Open Browser Agent → Pair Android to generate a QR code and one-tap auto-connect link.',
               data: { android: a }
             };
           }
@@ -3331,6 +3354,74 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
           };
         }
 
+        if (action === 'vision_analyze') {
+          const res = await fetch('/api/browser-agent/android/vision', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prompt: args.prompt || args.text || undefined,
+              showTags: args.showTags !== false
+            })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data?.error || 'Android Vision analysis failed.');
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message: data.summary,
+            data
+          };
+        }
+
+        if (action === 'create_task') {
+          const goalText = String(args.taskGoal || args.text || '').trim();
+          if (!goalText) throw new Error('Please provide taskGoal for the Android task.');
+          const res = await fetch('/api/browser-agent/android/tasks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ goal: goalText, createdBy: source === 'voice' ? 'voice' : 'chat', startImmediately: true })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data?.error || 'Could not create Android task.');
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message: `Created and started Android task "${data.task?.goal}" (ID: ${data.task?.id}). You can track it inside the Android Agent tab or in Browser Agent.`,
+            data
+          };
+        }
+
+        if (action === 'list_tasks') {
+          const res = await fetch('/api/browser-agent/android/tasks');
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data?.error || 'Could not list Android tasks.');
+          const tasks: any[] = Array.isArray(data.tasks) ? data.tasks : [];
+          if (tasks.length === 0) {
+            return { success: true, executedActionName: 'controlAndroidDevice', message: 'No Android device tasks created yet.', data: { tasks: [] } };
+          }
+          const summary = tasks.slice(0, 8).map((t) => `[${t.id}] (${t.status}) ${t.goal}`).join('\n');
+          return { success: true, executedActionName: 'controlAndroidDevice', message: summary, data: { tasks } };
+        }
+
+        if (['pause_task', 'resume_task', 'stop_task', 'delete_task'].includes(action)) {
+          const taskId = String(args.taskId || '').trim();
+          if (!taskId) throw new Error('Please specify taskId.');
+          const op = action.replace('_task', '');
+          const res = await fetch(`/api/browser-agent/android/tasks/${encodeURIComponent(taskId)}/control`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: op })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data?.error || `Could not ${op} task.`);
+          return {
+            success: true,
+            executedActionName: 'controlAndroidDevice',
+            message: `Android task ${taskId}: ${op} done.`,
+            data
+          };
+        }
+
         if (action === 'emergency_stop' || action === 'resume') {
           const active = action === 'emergency_stop';
           const res = await fetch('/api/browser-agent/android/stop', {
@@ -3346,7 +3437,7 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
             success: true,
             executedActionName: 'controlAndroidDevice',
             message: active
-              ? 'Emergency STOP activated on your Android phone. Incoming actions are blocked and screen capture stopped.'
+              ? 'Emergency STOP activated on your Android phone. Incoming actions are blocked, overlays cleared, and screen capture stopped.'
               : 'Emergency STOP cleared. Android phone is ready for authorized commands again.',
             data
           };
@@ -3354,6 +3445,10 @@ export const VIXORA_AGENT_TOOLS: VixoraToolDefinition[] = [
 
         const params: Record<string, any> = {};
         if (typeof args.text === 'string') params.text = args.text;
+        if (typeof args.editMode === 'string') params.mode = args.editMode;
+        if (typeof args.tag === 'number') params.tag = args.tag;
+        if (typeof args.label === 'string') params.label = args.label;
+        if (typeof args.showTags === 'boolean') params.showOverlay = args.showTags;
         if (typeof args.query === 'string') params.query = args.query;
         if (typeof args.contentDescription === 'string') params.contentDescription = args.contentDescription;
         if (typeof args.resourceId === 'string') params.resourceId = args.resourceId;

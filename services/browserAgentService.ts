@@ -44,11 +44,37 @@ export interface AndroidBridgeState {
   lastScreen: AndroidScreenSummary | null;
   lastFrameDataUrl: string | null;
   lastFrameAt: string | null;
+  lastVisionSummary?: string | null;
   pairedAndroidCount: number;
+}
+
+export interface AndroidTaskStep {
+  index: number;
+  action: string;
+  summary: string;
+  status: 'ok' | 'error' | 'blocked';
+  timestamp: string;
+}
+
+export interface AndroidDeviceTask {
+  id: string;
+  goal: string;
+  status: 'queued' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed';
+  createdBy: 'web' | 'android_app' | 'voice' | 'chat';
+  createdAt: string;
+  updatedAt: string;
+  lastSummary: string;
+  error?: string | null;
+  maxSteps: number;
+  steps: AndroidTaskStep[];
 }
 
 export const ANDROID_ALLOWED_COMMANDS = new Set([
   'inspect_screen',
+  'tag_screen',
+  'clear_tags',
+  'cursor_move',
+  'cursor_hide',
   'get_screen_text',
   'find_elements',
   'tap',
@@ -56,6 +82,7 @@ export const ANDROID_ALLOWED_COMMANDS = new Set([
   'swipe',
   'scroll',
   'input_text',
+  'edit_field',
   'press_back',
   'press_home',
   'open_recents',
@@ -158,6 +185,7 @@ interface PersistedBrowserState {
   activeEngine: BrowserEngine;
   extensionEnabled: boolean;
   logs: BrowserActionLogEntry[];
+  androidTasks: AndroidDeviceTask[];
 }
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -172,12 +200,20 @@ function loadPersistedState(): PersistedBrowserState {
     if (fs.existsSync(STATE_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
       const engine: BrowserEngine = parsed.activeEngine === 'extension' ? 'extension' : 'playwright';
+      const loadedTasks: AndroidDeviceTask[] = Array.isArray(parsed.androidTasks)
+        ? parsed.androidTasks.slice(0, 40).map((t: AndroidDeviceTask) => ({
+            ...t,
+            status: t.status === 'running' ? 'paused' : t.status,
+            steps: Array.isArray(t.steps) ? t.steps : []
+          }))
+        : [];
       return {
         tokenHashes: Array.isArray(parsed.tokenHashes) ? parsed.tokenHashes : [],
         confirmMode: parsed.confirmMode === 'every' ? 'every' : 'sensitive',
         activeEngine: engine,
         extensionEnabled: typeof parsed.extensionEnabled === 'boolean' ? parsed.extensionEnabled : engine === 'extension',
-        logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 120) : []
+        logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 120) : [],
+        androidTasks: loadedTasks
       };
     }
   } catch {}
@@ -186,7 +222,8 @@ function loadPersistedState(): PersistedBrowserState {
     confirmMode: 'sensitive',
     activeEngine: 'playwright',
     extensionEnabled: false,
-    logs: []
+    logs: [],
+    androidTasks: []
   };
 }
 
@@ -223,6 +260,7 @@ let androidMeta: {
   lastScreen: AndroidScreenSummary | null;
   lastFrameDataUrl: string | null;
   lastFrameAt: string | null;
+  lastVisionSummary: string | null;
 } | null = null;
 let cachedTabs: BrowserTabInfo[] = [];
 const dashboardSockets = new Set<WebSocket>();
@@ -240,6 +278,9 @@ const pendingApprovals = new Map<
 >();
 let activeTask: BrowserTaskRun | null = null;
 let stopTaskRequested = false;
+let runningAndroidTaskId: string | null = null;
+const pausedAndroidTaskIds = new Set<string>();
+const stoppedAndroidTaskIds = new Set<string>();
 
 let playwrightLive: PlaywrightLiveState = {
   running: false,
@@ -325,8 +366,23 @@ export function getAndroidBridgeStatus(): AndroidBridgeState {
     lastScreen: connected ? androidMeta!.lastScreen : null,
     lastFrameDataUrl: connected ? androidMeta!.lastFrameDataUrl : null,
     lastFrameAt: connected ? androidMeta!.lastFrameAt : null,
+    lastVisionSummary: connected ? androidMeta!.lastVisionSummary : null,
     pairedAndroidCount
   };
+}
+
+export function listAndroidTasks(): AndroidDeviceTask[] {
+  return (state.androidTasks || []).map((t) => ({
+    ...t,
+    steps: [...(t.steps || [])]
+  }));
+}
+
+export function buildAndroidPairUri(serverUrl: string, code: string, label?: string): string {
+  const safeBase = (serverUrl || 'https://agentvixora.ai.studio').trim().replace(/\/+$/, '');
+  const params = new URLSearchParams({ server: safeBase, code: String(code || '').trim() });
+  if (label && label.trim()) params.set('label', label.trim().slice(0, 60));
+  return `vixora://pair?${params.toString()}`;
 }
 
 export function getBrowserAgentStatus() {
@@ -356,6 +412,7 @@ export function getBrowserAgentStatus() {
       lastSeenAt: t.lastSeenAt || null
     })),
     android: getAndroidBridgeStatus(),
+    androidTasks: listAndroidTasks(),
     pairingCode: validCode ? validCode.code : null,
     pairingCodeExpiresAt: validCode ? new Date(validCode.expiresAt).toISOString() : null,
     confirmMode: state.confirmMode,
@@ -680,7 +737,8 @@ function handleAndroidWsConnection(ws: WebSocket, request: IncomingMessage, reqU
     lastPingAt: nowIso,
     lastScreen: null,
     lastFrameDataUrl: null,
-    lastFrameAt: null
+    lastFrameAt: null,
+    lastVisionSummary: null
   };
   safeJsonSend(ws, {
     type: 'connected',
@@ -688,6 +746,10 @@ function handleAndroidWsConnection(ws: WebSocket, request: IncomingMessage, reqU
     deviceId: record.id,
     deviceType: 'android',
     confirmMode: state.confirmMode
+  });
+  safeJsonSend(ws, {
+    type: 'tasks_sync',
+    tasks: listAndroidTasks()
   });
   appendLog({
     action: 'android_connected',
@@ -813,6 +875,51 @@ function handleAndroidWsConnection(ws: WebSocket, request: IncomingMessage, reqU
       }
       return;
     }
+
+    if (msg.type === 'list_tasks') {
+      safeJsonSend(ws, { type: 'tasks_sync', tasks: listAndroidTasks() });
+      return;
+    }
+
+    if (msg.type === 'create_task') {
+      const goal = cleanMetaString(msg.goal, 500);
+      if (goal) {
+        try {
+          createAndroidTask(goal, {
+            maxSteps: Number(msg.maxSteps) || 8,
+            createdBy: 'android_app',
+            startImmediately: msg.startImmediately !== false
+          });
+        } catch (err: any) {
+          appendLog({ action: 'android_task_error', detail: err?.message || 'Could not create task.', status: 'error', source: 'android' });
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'task_control') {
+      const taskId = cleanMetaString(msg.taskId, 80);
+      const taskAction = cleanMetaString(msg.action, 20);
+      if (taskId && taskAction) {
+        try {
+          controlAndroidTask(taskId, taskAction as any);
+        } catch {}
+      }
+      return;
+    }
+
+    if (msg.type === 'vision_analyze') {
+      const prompt = cleanMetaString(msg.prompt, 500) || 'Describe what is on this Android screen and list key actions with tag numbers.';
+      const showTags = msg.showTags !== false;
+      void analyzeAndroidScreenWithVision(prompt, showTags)
+        .then((result) => {
+          safeJsonSend(ws, { type: 'vision_result', ok: true, summary: result.summary, usedScreenFrame: result.usedScreenFrame });
+        })
+        .catch((err: any) => {
+          safeJsonSend(ws, { type: 'vision_result', ok: false, error: err?.message || 'Vision analysis failed.' });
+        });
+      return;
+    }
   });
 
   const onDisconnect = () => {
@@ -879,6 +986,9 @@ export function triggerAndroidEmergencyStop(active = true): boolean {
     androidMeta.emergencyStop = active;
   }
   if (active) {
+    if (runningAndroidTaskId) {
+      stoppedAndroidTaskIds.add(runningAndroidTaskId);
+    }
     rejectPendingAndroidCommands('Emergency STOP triggered by user.');
   }
   if (androidSocket && androidSocket.readyState === WebSocket.OPEN) {
@@ -894,6 +1004,448 @@ export function triggerAndroidEmergencyStop(active = true): boolean {
   }
   broadcastDashboard();
   return false;
+}
+
+function syncAndroidTasks(): void {
+  const tasks = listAndroidTasks();
+  persistState();
+  broadcastDashboard({ type: 'android_tasks', tasks });
+  safeJsonSend(androidSocket, { type: 'tasks_sync', tasks });
+}
+
+function parseDataUrlParts(dataUrl: string | null | undefined): { mimeType: string; data: string } | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
+}
+
+export async function analyzeAndroidScreenWithVision(
+  prompt = 'Describe what is on this Android screen, summarize visible content, and list the key actions with their #tag numbers.',
+  showTags = true
+): Promise<{
+  summary: string;
+  usedScreenFrame: boolean;
+  packageName: string;
+  tagCount: number;
+  elements: any[];
+}> {
+  if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) {
+    throw new Error('No Android phone is connected right now. Pair and connect the Android app first.');
+  }
+  let screenData: any;
+  try {
+    screenData = await sendAndroidCommand('tag_screen', { showOverlay: showTags, maxTags: 40 }, 12000, 'android');
+  } catch {
+    screenData = await sendAndroidCommand('inspect_screen', { maxElements: 70 }, 12000, 'android');
+  }
+
+  let frameDataUrl: string | null = androidMeta?.lastFrameDataUrl || null;
+  let usedScreenFrame = false;
+  if (androidMeta?.screenCaptureActive) {
+    try {
+      await sendAndroidCommand('request_screen_frame', {}, 10000, 'android');
+      frameDataUrl = androidMeta?.lastFrameDataUrl || frameDataUrl;
+    } catch {}
+  }
+
+  const elements: any[] = Array.isArray(screenData?.elements) ? screenData.elements : [];
+  const pkg = String(screenData?.packageName || androidMeta?.lastScreen?.packageName || 'unknown');
+  const elemLines = elements
+    .slice(0, 40)
+    .map((e) => {
+      const idx = e.idx ?? e.id ?? '?';
+      const role = e.editable ? 'EDITABLE' : e.clickable ? 'BUTTON' : 'TEXT';
+      const text = cleanMetaString(e.text || e.contentDescription || e.hint || e.className || '', 80) || '';
+      const b = e.bounds || {};
+      return `[#${idx}] ${role} "${text}" bounds(${b.left ?? 0},${b.top ?? 0}-${b.right ?? 0},${b.bottom ?? 0})`;
+    })
+    .join('\n');
+
+  const textPrompt = `Android Vision Request: ${prompt}
+Active Package: ${pkg} (${screenData?.isChrome ? 'Mobile Chrome' : 'Native App'})
+Screen Size: ${screenData?.screenWidth || '?'}x${screenData?.screenHeight || '?'}
+Visible Text Excerpt:
+${String(screenData?.textExcerpt || '').slice(0, 1800)}
+
+Tagged Elements:
+${elemLines || '(no accessible elements detected)'}
+
+Respond concisely in plain text with:
+1. What screen/app is open.
+2. Key visible items or form fields.
+3. Exact #tag numbers you can tap or edit next.`;
+
+  const ai = createPlannerAi();
+  const imgParts = parseDataUrlParts(frameDataUrl);
+  let summary = '';
+
+  if (imgParts) {
+    try {
+      const interaction: any = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: [
+          { type: 'text', text: textPrompt },
+          { type: 'image', data: imgParts.data, mime_type: imgParts.mimeType }
+        ] as any,
+        system_instruction:
+          'You are Vixora Vision for Android. Combine the real screenshot pixels and the tagged Accessibility tree to accurately describe the screen and guide next actions. Never expose or guess passwords/OTPs.',
+        generation_config: { thinking_level: 'low' },
+        store: false
+      });
+      summary = (interaction.output_text || '').trim();
+      usedScreenFrame = Boolean(summary);
+    } catch {
+      summary = '';
+    }
+  }
+
+  if (!summary) {
+    const interaction: any = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: textPrompt,
+      system_instruction:
+        'You are Vixora Vision for Android. Analyze the tagged Android Accessibility map clearly and suggest exact #tag numbers for tapping or editing.',
+      generation_config: { thinking_level: 'low' },
+      store: false
+    });
+    summary = (interaction.output_text || '').trim() || `Scanned ${elements.length} elements in ${pkg}.`;
+  }
+
+  if (androidMeta) {
+    androidMeta.lastVisionSummary = summary.slice(0, 1200);
+  }
+  appendLog({
+    action: 'android:vision_analyze',
+    detail: summary.slice(0, 120),
+    status: 'ok',
+    source: 'android'
+  });
+  broadcastDashboard({ type: 'android_state', android: getAndroidBridgeStatus() });
+
+  return {
+    summary,
+    usedScreenFrame,
+    packageName: pkg,
+    tagCount: elements.length,
+    elements: elements.slice(0, 40)
+  };
+}
+
+export function createAndroidTask(
+  goal: string,
+  options: { maxSteps?: number; createdBy?: AndroidDeviceTask['createdBy']; startImmediately?: boolean } = {}
+): AndroidDeviceTask {
+  const cleanGoal = String(goal || '').trim().slice(0, 500);
+  if (!cleanGoal) {
+    throw new Error('Please describe the task for your Android phone.');
+  }
+  const nowIso = new Date().toISOString();
+  const task: AndroidDeviceTask = {
+    id: `atask_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`,
+    goal: cleanGoal,
+    status: 'queued',
+    createdBy: options.createdBy || 'web',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    lastSummary: 'Queued',
+    error: null,
+    maxSteps: Math.max(1, Math.min(15, Number(options.maxSteps) || 8)),
+    steps: []
+  };
+  state.androidTasks = [task, ...(state.androidTasks || [])].slice(0, 40);
+  syncAndroidTasks();
+  appendLog({
+    action: 'android_task_created',
+    detail: cleanGoal.slice(0, 120),
+    status: 'info',
+    source: task.createdBy === 'voice' ? 'voice' : task.createdBy === 'chat' ? 'chat' : 'android'
+  });
+
+  if (options.startImmediately !== false && !runningAndroidTaskId) {
+    void runAndroidTaskLoop(task.id);
+  }
+  return task;
+}
+
+export function controlAndroidTask(
+  taskId: string,
+  action: 'start' | 'resume' | 'pause' | 'stop' | 'delete'
+): AndroidDeviceTask | null {
+  const tasks = state.androidTasks || [];
+  const task = tasks.find((t) => t.id === taskId);
+  if (!task) return null;
+
+  if (action === 'delete') {
+    if (runningAndroidTaskId === taskId) {
+      stoppedAndroidTaskIds.add(taskId);
+    }
+    state.androidTasks = tasks.filter((t) => t.id !== taskId);
+    syncAndroidTasks();
+    return null;
+  }
+
+  if (action === 'pause') {
+    pausedAndroidTaskIds.add(taskId);
+    task.status = 'paused';
+    task.lastSummary = 'Paused by user';
+    task.updatedAt = new Date().toISOString();
+    syncAndroidTasks();
+    return task;
+  }
+
+  if (action === 'stop') {
+    stoppedAndroidTaskIds.add(taskId);
+    task.status = 'stopped';
+    task.lastSummary = 'Stopped by user';
+    task.updatedAt = new Date().toISOString();
+    syncAndroidTasks();
+    return task;
+  }
+
+  if (action === 'start' || action === 'resume') {
+    pausedAndroidTaskIds.delete(taskId);
+    stoppedAndroidTaskIds.delete(taskId);
+    task.error = null;
+    if (runningAndroidTaskId && runningAndroidTaskId !== taskId) {
+      task.status = 'queued';
+      task.lastSummary = 'Waiting for active task to finish';
+      task.updatedAt = new Date().toISOString();
+      syncAndroidTasks();
+      return task;
+    }
+    void runAndroidTaskLoop(task.id);
+    return task;
+  }
+
+  return task;
+}
+
+async function runAndroidTaskLoop(taskId: string): Promise<void> {
+  const task = (state.androidTasks || []).find((t) => t.id === taskId);
+  if (!task) return;
+  if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) {
+    task.status = 'failed';
+    task.error = 'Android phone is disconnected. Connect it to run tasks.';
+    task.updatedAt = new Date().toISOString();
+    syncAndroidTasks();
+    return;
+  }
+  if (runningAndroidTaskId) return;
+
+  runningAndroidTaskId = taskId;
+  pausedAndroidTaskIds.delete(taskId);
+  stoppedAndroidTaskIds.delete(taskId);
+  task.status = 'running';
+  task.error = null;
+  task.lastSummary = 'Starting task with Vixora Vision...';
+  task.updatedAt = new Date().toISOString();
+  syncAndroidTasks();
+
+  const historySummary: string[] = task.steps.map((s) => `${s.index}. ${s.action}: ${s.summary}`);
+  const ai = createPlannerAi();
+
+  try {
+    for (let step = task.steps.length + 1; step <= task.maxSteps; step++) {
+      if (stoppedAndroidTaskIds.has(taskId)) {
+        task.status = 'stopped';
+        task.lastSummary = 'Stopped by user.';
+        break;
+      }
+      if (pausedAndroidTaskIds.has(taskId)) {
+        task.status = 'paused';
+        task.lastSummary = 'Paused by user.';
+        break;
+      }
+      if (androidMeta?.emergencyStop) {
+        task.status = 'paused';
+        task.lastSummary = 'Paused due to Emergency STOP.';
+        break;
+      }
+      if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) {
+        task.status = 'paused';
+        task.lastSummary = 'Paused because Android phone disconnected.';
+        break;
+      }
+
+      let screen: any = {};
+      try {
+        screen = await sendAndroidCommand('tag_screen', { showOverlay: true, maxTags: 40 }, 12000, 'android');
+      } catch (err: any) {
+        screen = { packageName: 'unknown', textExcerpt: err?.message || '', elements: [] };
+      }
+
+      let frameDataUrl: string | null = null;
+      if (androidMeta?.screenCaptureActive) {
+        try {
+          await sendAndroidCommand('request_screen_frame', {}, 9000, 'android');
+          frameDataUrl = androidMeta.lastFrameDataUrl;
+        } catch {}
+      }
+
+      const elements: any[] = Array.isArray(screen?.elements) ? screen.elements : [];
+      const elemBlock = elements
+        .slice(0, 38)
+        .map((e) => `[#${e.idx ?? e.id}] ${e.editable ? 'EDITABLE' : e.clickable ? 'BUTTON' : 'TEXT'} "${cleanMetaString(e.text || e.contentDescription || e.hint || e.className || '', 70) || ''}"`)
+        .join('\n');
+
+      const prompt = `Android Task Goal: ${task.goal}
+Step ${step} of ${task.maxSteps}.
+Active App: ${screen?.packageName || 'unknown'}
+Visible Text: ${String(screen?.textExcerpt || '').slice(0, 1400)}
+
+Tagged Elements (use tag number to tap/edit):
+${elemBlock || '(none)'}
+
+Steps Done So Far:
+${historySummary.slice(-10).join('\n') || '(none)'}
+
+Pick the SINGLE best next Android action as JSON.
+- Use "done" when the goal is complete (or answered).
+- Use "ask_user" if login, password, OTP, payment, or user confirmation is required.
+- Never enter passwords, OTPs, PINs, or perform banking/payment actions.`;
+
+      const imgParts = parseDataUrlParts(frameDataUrl);
+      const inputPayload: any = imgParts
+        ? [
+            { type: 'text', text: prompt },
+            { type: 'image', data: imgParts.data, mime_type: imgParts.mimeType }
+          ]
+        : prompt;
+
+      let interaction: any;
+      try {
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: inputPayload,
+          system_instruction:
+            'You are Vixora Android Device Agent. Control the user’s phone safely with tagged UI actions and visual cursor feedback. Output strictly valid JSON matching the schema.',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                thought: { type: 'string' },
+                action: {
+                  type: 'string',
+                  enum: [
+                    'tap',
+                    'edit_field',
+                    'scroll',
+                    'swipe',
+                    'press_back',
+                    'press_home',
+                    'open_app',
+                    'open_url',
+                    'chrome_navigate',
+                    'done',
+                    'ask_user'
+                  ]
+                },
+                tag: { type: 'integer' },
+                text: { type: 'string' },
+                editMode: { type: 'string', enum: ['replace', 'append', 'clear'] },
+                direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+                packageName: { type: 'string' },
+                url: { type: 'string' },
+                summary: { type: 'string' }
+              },
+              required: ['thought', 'action']
+            }
+          }
+        });
+      } catch {
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction:
+            'You are Vixora Android Device Agent. Output strictly valid JSON matching the schema.',
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                thought: { type: 'string' },
+                action: {
+                  type: 'string',
+                  enum: ['tap', 'edit_field', 'scroll', 'press_back', 'press_home', 'open_app', 'open_url', 'done', 'ask_user']
+                },
+                tag: { type: 'integer' },
+                text: { type: 'string' },
+                editMode: { type: 'string', enum: ['replace', 'append', 'clear'] },
+                direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
+                packageName: { type: 'string' },
+                url: { type: 'string' },
+                summary: { type: 'string' }
+              },
+              required: ['thought', 'action']
+            }
+          }
+        });
+      }
+
+      const plan = JSON.parse((interaction.output_text || '{}').trim());
+      if (plan.action === 'done' || plan.action === 'ask_user') {
+        const msg = cleanMetaString(plan.summary || plan.thought, 260) || 'Task finished.';
+        task.steps.push({ index: step, action: plan.action, summary: msg, status: 'ok', timestamp: new Date().toISOString() });
+        task.status = 'completed';
+        task.lastSummary = msg;
+        break;
+      }
+
+      const cmdParams: Record<string, any> = {};
+      if (typeof plan.tag === 'number') cmdParams.tag = plan.tag;
+      if (typeof plan.text === 'string') cmdParams.text = plan.text;
+      if (typeof plan.editMode === 'string') cmdParams.mode = plan.editMode;
+      if (typeof plan.direction === 'string') cmdParams.direction = plan.direction;
+      if (typeof plan.packageName === 'string') cmdParams.packageName = plan.packageName;
+      if (typeof plan.url === 'string') cmdParams.url = plan.url;
+
+      let stepStatus: AndroidTaskStep['status'] = 'ok';
+      let stepSummary = cleanMetaString(plan.summary || plan.thought || plan.action, 200) || plan.action;
+      try {
+        await sendAndroidCommand(plan.action, cmdParams, 15000, 'android');
+      } catch (err: any) {
+        stepStatus = /blocked|sensitive|emergency/i.test(err?.message || '') ? 'blocked' : 'error';
+        stepSummary = cleanMetaString(err?.message, 200) || `${plan.action} failed`;
+      }
+
+      task.steps.push({
+        index: step,
+        action: plan.action,
+        summary: stepSummary,
+        status: stepStatus,
+        timestamp: new Date().toISOString()
+      });
+      task.lastSummary = stepSummary;
+      task.updatedAt = new Date().toISOString();
+      historySummary.push(`${step}. ${plan.action}(${JSON.stringify(cmdParams)}) -> ${stepStatus}: ${stepSummary}`);
+      syncAndroidTasks();
+
+      await new Promise((r) => setTimeout(r, 700));
+    }
+
+    if (task.status === 'running') {
+      task.status = 'completed';
+      task.lastSummary = task.lastSummary || `Completed ${task.steps.length} step(s).`;
+    }
+  } catch (err: any) {
+    task.status = 'failed';
+    task.error = err?.message || 'Task execution failed.';
+    task.lastSummary = task.error || 'Failed';
+  } finally {
+    task.updatedAt = new Date().toISOString();
+    runningAndroidTaskId = null;
+    pausedAndroidTaskIds.delete(taskId);
+    stoppedAndroidTaskIds.delete(taskId);
+    syncAndroidTasks();
+  }
 }
 
 export function handleBrowserWsConnection(ws: WebSocket, request: IncomingMessage): void {

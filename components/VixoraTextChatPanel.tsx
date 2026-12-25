@@ -2132,8 +2132,8 @@ STRUCTURED MEMORY CONTEXT:
 ${recalledMemoryBlock || 'No structured memories recalled for this query yet.'}
 
 ANDROID MOBILE BRIDGE (CONTROL CONNECTED PHONE):
-- You can control the user's paired Android phone using 'controlAndroidDevice' (status, open_setup, inspect_screen, get_screen_text, find_elements, tap, tap_coordinates, scroll, swipe, input_text, press_back, press_home, open_recents, open_app, open_url, chrome_navigate, chrome_get_page, chrome_scroll, chrome_click, chrome_input, request_screen_frame, stop_screen_capture, emergency_stop, resume).
-- The native Android app already has https://agentvixora.ai.studio built in with an interactive 5-step Setup Wizard. If asked how to set it up, direct them to Browser Agent → Pair Android (6-digit code), enter the code in the Android Setup Wizard, enable Accessibility (Samsung tip: Settings → Apps → GGD Mobile Bridge → ⋮ → Allow restricted settings), and allow Notifications.`;
+- You can control the user's paired Android phone using 'controlAndroidDevice' (status, open_setup, vision_analyze, tag_screen, clear_tags, cursor_move, cursor_hide, inspect_screen, get_screen_text, find_elements, tap, tap_coordinates, scroll, swipe, input_text, edit_field [replace/append/clear], press_back, press_home, open_recents, open_app, open_url, chrome_navigate, chrome_get_page, chrome_scroll, chrome_click, chrome_input, request_screen_frame, stop_screen_capture, create_task, list_tasks, pause_task, resume_task, stop_task, delete_task, emergency_stop, resume).
+- The native Android app has https://agentvixora.ai.studio built in, supports QR / vixora://pair one-tap auto-connect pairing (zero manual URL typing), an animated orange visual cursor, numbered #tag overlays, Vision screen analysis, and an in-app Agent/Tasks manager.`;
 
       // Build Specialized Agent System Instructions
       let systemInstruction = '';

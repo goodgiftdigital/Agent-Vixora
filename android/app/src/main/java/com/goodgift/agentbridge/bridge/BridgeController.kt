@@ -100,7 +100,26 @@ object BridgeController {
                     )
                 }
             },
-            onConnectedReady = { pushDeviceStatus() }
+            onConnectedReady = {
+                pushDeviceStatus()
+                refreshTasks()
+            },
+            onTasksSync = { items ->
+                _uiState.update { it.copy(tasks = items) }
+            },
+            onVisionResult = { ok, summary ->
+                _uiState.update {
+                    it.copy(
+                        isVisionRunning = false,
+                        lastVisionSummary = summary
+                    )
+                }
+                logActivity(
+                    "vision_analyze",
+                    if (ok) summary.take(180) else "Vision failed: $summary",
+                    if (ok) ActivityStatus.OK else ActivityStatus.ERROR
+                )
+            }
         )
 
         GgdAccessibilityService.onConnectionChanged = { enabled ->
@@ -139,6 +158,9 @@ object BridgeController {
             )
         }
         initialized = true
+        if (savedCreds != null && savedSettings.autoReconnect) {
+            startBridgeServiceAndConnect()
+        }
     }
 
     fun refreshPermissions() {
@@ -205,6 +227,91 @@ object BridgeController {
         }
     }
 
+    fun handlePairingDeepLink(rawUri: String?): Boolean {
+        if (!initialized || rawUri.isNullOrBlank()) return false
+        val parsed = PairingLinkParser.parse(rawUri) ?: return false
+        if (parsed.serverUrl != null) {
+            store.saveLastServerUrl(parsed.serverUrl)
+        }
+        val targetUrl = parsed.serverUrl ?: _uiState.value.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL }
+        val targetLabel = parsed.deviceLabel ?: _uiState.value.deviceLabel.ifBlank { defaultDeviceLabel() }
+        _uiState.update {
+            it.copy(
+                serverUrl = targetUrl,
+                deviceLabel = targetLabel,
+                autoPairBanner = "Auto-connecting to $targetUrl with code ${parsed.code}..."
+            )
+        }
+        pairWithCode(targetUrl, parsed.code, targetLabel)
+        return true
+    }
+
+    fun clearAutoPairBanner() {
+        _uiState.update { it.copy(autoPairBanner = null) }
+    }
+
+    fun createTask(goal: String, maxSteps: Int = 8) {
+        val clean = goal.trim()
+        if (clean.isEmpty()) return
+        val sent = client.sendJson(BridgeProtocol.buildCreateTask(clean, maxSteps, startImmediately = true))
+        logActivity(
+            "create_task",
+            if (sent) "Sent task to Vixora: ${clean.take(100)}" else "Cannot create task while offline.",
+            if (sent) ActivityStatus.OK else ActivityStatus.ERROR
+        )
+    }
+
+    fun controlTask(taskId: String, action: String) {
+        if (taskId.isBlank()) return
+        client.sendJson(BridgeProtocol.buildTaskControl(taskId, action))
+        logActivity("task_$action", "Task ${action}: $taskId", ActivityStatus.INFO)
+    }
+
+    fun refreshTasks() {
+        client.sendJson(BridgeProtocol.buildListTasks())
+    }
+
+    fun analyzeScreenWithVision(prompt: String = "Describe what is on this Android screen and list the key actions I can take.", showTags: Boolean = true) {
+        _uiState.update { it.copy(isVisionRunning = true) }
+        val sent = client.sendJson(BridgeProtocol.buildVisionAnalyze(prompt, showTags))
+        if (!sent) {
+            _uiState.update {
+                it.copy(
+                    isVisionRunning = false,
+                    lastVisionSummary = "Phone is disconnected from Vixora. Connect first to run Vision analysis."
+                )
+            }
+        }
+    }
+
+    fun tagScreenNow() {
+        scope.launch {
+            val service = GgdAccessibilityService.instance
+            if (service == null) {
+                logActivity("tag_screen", "Enable Accessibility Service first to tag screen elements.", ActivityStatus.ERROR)
+                return@launch
+            }
+            val result = service.executeCommand(
+                command = "tag_screen",
+                params = mapOf("showOverlay" to true),
+                confirmSensitiveActions = _uiState.value.settings.confirmSensitiveActions,
+                showVisualCursor = _uiState.value.settings.showVisualCursor,
+                showScreenTags = true
+            )
+            val count = result.result["tagCount"] ?: 0
+            logActivity(
+                "tag_screen",
+                if (result.ok) "Tagged $count interactive elements on screen." else (result.error ?: "Tagging failed."),
+                if (result.ok) ActivityStatus.OK else ActivityStatus.ERROR
+            )
+        }
+    }
+
+    fun clearScreenTags() {
+        GgdAccessibilityService.instance?.clearTagsOverlay()
+        logActivity("clear_tags", "Cleared screen element tags.", ActivityStatus.INFO)
+    }
+
     fun startBridgeServiceAndConnect() {
         val creds = activeCreds ?: return
         BridgeForegroundService.start(appContext)
@@ -214,6 +321,7 @@ object BridgeController {
 
     fun disconnectBridge() {
         screenCaptureManager.stop()
+        GgdAccessibilityService.instance?.clearOverlays()
         client.disconnectGracefully()
         BridgeForegroundService.stop(appContext)
         _uiState.update { it.copy(foregroundServiceRunning = false) }
@@ -231,6 +339,8 @@ object BridgeController {
                 deviceId = "",
                 lastError = null,
                 lastScreen = null,
+                tasks = emptyList(),
+                lastVisionSummary = null,
                 emergencyStopActive = false,
                 connectionState = ConnectionState.DISCONNECTED
             )
@@ -241,6 +351,7 @@ object BridgeController {
     fun setEmergencyStop(active: Boolean, fromRemote: Boolean = false) {
         if (active) {
             screenCaptureManager.stop()
+            GgdAccessibilityService.instance?.clearOverlays()
         }
         _uiState.update {
             it.copy(
@@ -268,6 +379,12 @@ object BridgeController {
         client.updateOptions(next.autoReconnect, next.heartbeatIntervalSec)
         if (!next.screenCaptureOptIn && screenCaptureManager.isActive) {
             screenCaptureManager.stop()
+        }
+        if (!next.showVisualCursor) {
+            GgdAccessibilityService.instance?.hideCursorOverlay()
+        }
+        if (!next.showScreenTags) {
+            GgdAccessibilityService.instance?.clearTagsOverlay()
         }
         _uiState.update { it.copy(settings = next) }
         pushDeviceStatus()
@@ -362,7 +479,9 @@ object BridgeController {
                 service.executeCommand(
                     command = cmd.command,
                     params = cmd.params,
-                    confirmSensitiveActions = _uiState.value.settings.confirmSensitiveActions
+                    confirmSensitiveActions = _uiState.value.settings.confirmSensitiveActions,
+                    showVisualCursor = _uiState.value.settings.showVisualCursor,
+                    showScreenTags = _uiState.value.settings.showScreenTags
                 )
             }
         }

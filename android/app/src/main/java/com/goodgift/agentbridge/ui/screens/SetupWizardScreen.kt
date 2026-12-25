@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,10 +53,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.goodgift.agentbridge.bridge.PairingLinkParser
 import com.goodgift.agentbridge.model.BridgeUiState
 import com.goodgift.agentbridge.model.DEFAULT_VIXORA_AGENT_URL
 import com.goodgift.agentbridge.ui.theme.GgdBackground
@@ -83,12 +86,23 @@ fun SetupWizardScreen(
     onConnectNow: () -> Unit,
     onFinish: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     var step by remember { mutableIntStateOf(0) }
     var serverUrl by remember(state.serverUrl) {
         mutableStateOf(state.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL })
     }
     var pairingCode by remember { mutableStateOf("") }
     var deviceLabel by remember(state.deviceLabel) { mutableStateOf(state.deviceLabel) }
+
+    LaunchedEffect(Unit) {
+        val clip = clipboard.getText()?.text?.trim().orEmpty()
+        val parsed = PairingLinkParser.parse(clip)
+        if (parsed != null) {
+            if (!parsed.serverUrl.isNullOrBlank()) serverUrl = parsed.serverUrl
+            if (!parsed.deviceLabel.isNullOrBlank()) deviceLabel = parsed.deviceLabel
+            pairingCode = parsed.code
+        }
+    }
 
     val stepTitle = when (step) {
         0 -> "Connect Vixora Agent"
