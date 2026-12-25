@@ -230,11 +230,9 @@ object BridgeController {
     fun handlePairingDeepLink(rawUri: String?): Boolean {
         if (!initialized || rawUri.isNullOrBlank()) return false
         val parsed = PairingLinkParser.parse(rawUri) ?: return false
-        if (parsed.serverUrl != null) {
-            store.saveLastServerUrl(parsed.serverUrl)
-        }
-        val targetUrl = parsed.serverUrl ?: _uiState.value.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL }
-        val targetLabel = parsed.deviceLabel ?: _uiState.value.deviceLabel.ifBlank { defaultDeviceLabel() }
+        val targetUrl = parsed.serverUrl.ifBlank { _uiState.value.serverUrl.ifBlank { DEFAULT_VIXORA_AGENT_URL } }
+        store.saveLastServerUrl(targetUrl)
+        val targetLabel = parsed.label.ifBlank { _uiState.value.deviceLabel.ifBlank { defaultDeviceLabel() } }
         _uiState.update {
             it.copy(
                 serverUrl = targetUrl,

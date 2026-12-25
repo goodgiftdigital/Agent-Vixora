@@ -98,8 +98,8 @@ fun SetupWizardScreen(
         val clip = clipboard.getText()?.text?.trim().orEmpty()
         val parsed = PairingLinkParser.parse(clip)
         if (parsed != null) {
-            if (!parsed.serverUrl.isNullOrBlank()) serverUrl = parsed.serverUrl
-            if (!parsed.deviceLabel.isNullOrBlank()) deviceLabel = parsed.deviceLabel
+            if (parsed.serverUrl.isNotBlank()) serverUrl = parsed.serverUrl
+            if (parsed.label.isNotBlank()) deviceLabel = parsed.label
             pairingCode = parsed.code
         }
     }

@@ -20,7 +20,7 @@ class PairingLinkParserTest {
         assertNotNull(parsed)
         assertEquals("https://agentvixora.ai.studio", parsed!!.serverUrl)
         assertEquals("482910", parsed.code)
-        assertEquals("Galaxy A16", parsed.deviceLabel)
+        assertEquals("Galaxy A16", parsed.label)
     }
 
     @Test
@@ -28,9 +28,7 @@ class PairingLinkParserTest {
         val parsed = PairingLinkParser.parse(
             "vixora://pair?server=http%3A%2F%2Fevil.example.com&code=482910"
         )
-        assertNotNull(parsed)
-        assertEquals(DEFAULT_VIXORA_AGENT_URL, parsed!!.serverUrl)
-        assertEquals("482910", parsed.code)
+        assertNull(parsed)
     }
 
     @Test

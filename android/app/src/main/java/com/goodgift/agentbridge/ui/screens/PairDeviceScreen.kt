@@ -67,8 +67,8 @@ fun PairDeviceScreen(
         val clipText = clipboard.getText()?.text?.trim().orEmpty()
         val parsed = PairingLinkParser.parse(clipText)
         if (parsed != null) {
-            if (!parsed.serverUrl.isNullOrBlank()) serverUrl = parsed.serverUrl
-            if (!parsed.deviceLabel.isNullOrBlank()) deviceLabel = parsed.deviceLabel
+            if (parsed.serverUrl.isNotBlank()) serverUrl = parsed.serverUrl
+            if (parsed.label.isNotBlank()) deviceLabel = parsed.label
             pairingCode = parsed.code
             detectedLink = clipText
         }
@@ -94,7 +94,8 @@ fun PairDeviceScreen(
             )
         }
 
-        if (!state.autoPairBanner.isNullOrBlank()) {
+        val autoPairBannerText = state.autoPairBanner
+        if (!autoPairBannerText.isNullOrBlank()) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = GgdSurface),
                 border = BorderStroke(1.dp, GgdSuccess.copy(alpha = 0.6f)),
@@ -103,7 +104,7 @@ fun PairDeviceScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = state.autoPairBanner,
+                        text = autoPairBannerText,
                         style = MaterialTheme.typography.bodySmall,
                         color = GgdSuccess,
                         fontWeight = FontWeight.SemiBold
@@ -161,10 +162,12 @@ fun PairDeviceScreen(
                         val clip = clipboard.getText()?.text?.trim().orEmpty()
                         val parsed = PairingLinkParser.parse(clip)
                         if (parsed != null) {
-                            if (!parsed.serverUrl.isNullOrBlank()) serverUrl = parsed.serverUrl
-                            if (!parsed.deviceLabel.isNullOrBlank()) deviceLabel = parsed.deviceLabel
+                            val nextUrl = if (parsed.serverUrl.isNotBlank()) parsed.serverUrl else serverUrl
+                            val nextLabel = if (parsed.label.isNotBlank()) parsed.label else deviceLabel
+                            serverUrl = nextUrl
+                            deviceLabel = nextLabel
                             pairingCode = parsed.code
-                            onPair(serverUrl, parsed.code, deviceLabel)
+                            onPair(nextUrl, parsed.code, nextLabel)
                         }
                     },
                     border = BorderStroke(1.dp, GgdOrange),

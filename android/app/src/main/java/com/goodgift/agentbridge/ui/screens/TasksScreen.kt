@@ -203,7 +203,8 @@ fun TasksScreen(
         }
 
         // Vision Summary Card
-        if (!state.lastVisionSummary.isNullOrBlank()) {
+        val visionSummary = state.lastVisionSummary
+        if (!visionSummary.isNullOrBlank()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = GgdSurface),
@@ -223,7 +224,7 @@ fun TasksScreen(
                             Text("Latest Vision Analysis", style = MaterialTheme.typography.labelLarge, color = GgdSuccess, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            text = state.lastVisionSummary,
+                            text = visionSummary,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White
                         )
@@ -329,9 +330,10 @@ private fun TaskItemCard(
                 )
             }
 
-            if (!task.error.isNullOrBlank()) {
+            val taskError = task.error
+            if (!taskError.isNullOrBlank()) {
                 Text(
-                    text = task.error,
+                    text = taskError,
                     style = MaterialTheme.typography.bodySmall,
                     color = GgdDanger
                 )

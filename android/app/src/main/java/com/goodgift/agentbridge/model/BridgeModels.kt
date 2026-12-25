@@ -51,10 +51,9 @@ data class BridgeSettings(
 )
 
 data class AndroidTaskStep(
-    val step: Int,
+    val index: Int,
     val action: String,
-    val thought: String = "",
-    val detail: String = "",
+    val summary: String = "",
     val status: String = "ok",
     val timestamp: String = ""
 )
@@ -63,11 +62,13 @@ data class AndroidTaskItem(
     val id: String,
     val goal: String,
     val status: String,
-    val source: String = "android",
-    val finalMessage: String = "",
-    val lastVisionSummary: String = "",
+    val createdBy: String = "android_app",
     val createdAt: String = "",
-    val steps: List<AndroidTaskStep> = emptyList()
+    val updatedAt: String = "",
+    val lastSummary: String = "",
+    val error: String? = null,
+    val steps: List<AndroidTaskStep> = emptyList(),
+    val maxSteps: Int = 8
 )
 
 const val DEFAULT_VIXORA_AGENT_URL = "https://agentvixora.ai.studio"
@@ -94,7 +95,7 @@ data class BridgeUiState(
     val settings: BridgeSettings = BridgeSettings(),
     val activityLog: List<ActivityEntry> = emptyList(),
     val tasks: List<AndroidTaskItem> = emptyList(),
-    val lastVisionSummary: String = "",
+    val lastVisionSummary: String? = null,
     val isVisionRunning: Boolean = false,
     val isPairingInProgress: Boolean = false,
     val pairingError: String? = null,
