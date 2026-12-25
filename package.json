@@ -1,0 +1,44 @@
+{
+  "name": "creator-room",
+  "private": true,
+  "version": "0.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Bethelincovibetv/Visora1.2"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "lint": "tsc --noEmit",
+    "start": "node dist/server.cjs",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "@supabase/supabase-js": "^2.112.4",
+    "@types/ws": "^8.18.2",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "firebase": "^12.17.1",
+    "framer-motion": "^14.14.0",
+    "lucide-react": "^1.77.0",
+    "playwright": "^1.66.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^7.18.2",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.14.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.12",
+    "typescript": "~5.8.2",
+    "vite": "^6.2.0"
+  }
+}

@@ -1,0 +1,1339 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type { IncomingMessage } from 'http';
+import { WebSocket } from 'ws';
+import { GoogleGenAI } from '@google/genai';
+import { closeBrowser } from './browserTool.js';
+
+export type BrowserEngine = 'playwright' | 'extension';
+export type PairedDeviceType = 'chrome_extension' | 'android';
+
+export interface PairedDeviceMeta {
+  deviceType?: PairedDeviceType;
+  model?: string;
+  osVersion?: string;
+  appVersion?: string;
+}
+
+export interface AndroidScreenSummary {
+  packageName: string;
+  activityName?: string;
+  windowTitle?: string;
+  isChrome?: boolean;
+  elementCount?: number;
+  updatedAt: string;
+}
+
+export interface AndroidBridgeState {
+  connected: boolean;
+  deviceId: string | null;
+  label: string | null;
+  model: string | null;
+  osVersion: string | null;
+  appVersion: string | null;
+  accessibilityEnabled: boolean;
+  screenCaptureEnabled: boolean;
+  screenCaptureActive: boolean;
+  emergencyStop: boolean;
+  foregroundServiceRunning: boolean;
+  batteryLevel: number | null;
+  networkType: string | null;
+  connectedAt: string | null;
+  lastPingAt: string | null;
+  lastScreen: AndroidScreenSummary | null;
+  lastFrameDataUrl: string | null;
+  lastFrameAt: string | null;
+  pairedAndroidCount: number;
+}
+
+export const ANDROID_ALLOWED_COMMANDS = new Set([
+  'inspect_screen',
+  'get_screen_text',
+  'find_elements',
+  'tap',
+  'tap_coordinates',
+  'swipe',
+  'scroll',
+  'input_text',
+  'press_back',
+  'press_home',
+  'open_recents',
+  'open_app',
+  'open_url',
+  'chrome_navigate',
+  'chrome_get_page',
+  'chrome_scroll',
+  'chrome_click',
+  'chrome_input',
+  'request_screen_frame',
+  'stop_screen_capture',
+  'device_info'
+]);
+
+export interface PlaywrightLiveState {
+  running: boolean;
+  viewport: 'desktop' | 'mobile';
+  dimensions: { width: number; height: number };
+  currentUrl: string | null;
+  title: string | null;
+  lastActionLabel: string | null;
+  lastFrameDataUrl: string | null;
+  lastUpdatedAt: string | null;
+  isTaskRunning: boolean;
+  lastGoal: string | null;
+  lastAnswer: string | null;
+  steps: Array<{
+    step: number;
+    tool: string;
+    label: string;
+    ok: boolean;
+    preview: string;
+    timestamp: string;
+  }>;
+}
+
+export interface BrowserTabInfo {
+  id: number;
+  windowId?: number;
+  title: string;
+  url: string;
+  active: boolean;
+  pinned?: boolean;
+  status?: string;
+  automatable?: boolean;
+}
+
+export interface BrowserActionLogEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  detail: string;
+  status: 'ok' | 'blocked' | 'pending' | 'error' | 'info';
+  url?: string;
+  source?: 'task' | 'direct' | 'voice' | 'chat' | 'mcp' | 'android';
+}
+
+export interface PendingBrowserApproval {
+  id: string;
+  action: string;
+  reason: string;
+  summary: string;
+  targetUrl?: string;
+  params: Record<string, any>;
+  createdAt: string;
+}
+
+export interface BrowserTaskRun {
+  id: string;
+  goal: string;
+  status: 'running' | 'awaiting_approval' | 'completed' | 'stopped' | 'error';
+  steps: Array<{
+    step: number;
+    action: string;
+    thought: string;
+    detail: string;
+    status: 'ok' | 'pending' | 'error' | 'rejected';
+    timestamp: string;
+  }>;
+  finalMessage?: string;
+  lastScreenshotDataUrl?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+interface PersistedBrowserState {
+  tokenHashes: Array<{
+    id: string;
+    label: string;
+    hash: string;
+    createdAt: string;
+    lastSeenAt?: string;
+    deviceType?: PairedDeviceType;
+    model?: string;
+    osVersion?: string;
+    appVersion?: string;
+  }>;
+  confirmMode: 'sensitive' | 'every';
+  activeEngine: BrowserEngine;
+  extensionEnabled: boolean;
+  logs: BrowserActionLogEntry[];
+}
+
+const DATA_DIR = path.join(process.cwd(), '.data');
+const STATE_FILE = path.join(DATA_DIR, 'browser_agent_state.json');
+
+function sha256(val: string): string {
+  return crypto.createHash('sha256').update(val).digest('hex');
+}
+
+function loadPersistedState(): PersistedBrowserState {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+      const engine: BrowserEngine = parsed.activeEngine === 'extension' ? 'extension' : 'playwright';
+      return {
+        tokenHashes: Array.isArray(parsed.tokenHashes) ? parsed.tokenHashes : [],
+        confirmMode: parsed.confirmMode === 'every' ? 'every' : 'sensitive',
+        activeEngine: engine,
+        extensionEnabled: typeof parsed.extensionEnabled === 'boolean' ? parsed.extensionEnabled : engine === 'extension',
+        logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 120) : []
+      };
+    }
+  } catch {}
+  return {
+    tokenHashes: [],
+    confirmMode: 'sensitive',
+    activeEngine: 'playwright',
+    extensionEnabled: false,
+    logs: []
+  };
+}
+
+let state: PersistedBrowserState = loadPersistedState();
+
+function persistState(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch {}
+}
+
+let activePairingCode: { code: string; expiresAt: number; attempts: number } | null = null;
+let extensionSocket: WebSocket | null = null;
+let extensionMeta: { connectedAt: string; tokenId: string; label: string; lastPingAt: string } | null = null;
+let androidSocket: WebSocket | null = null;
+let androidMeta: {
+  connectedAt: string;
+  tokenId: string;
+  label: string;
+  model: string | null;
+  osVersion: string | null;
+  appVersion: string | null;
+  accessibilityEnabled: boolean;
+  screenCaptureEnabled: boolean;
+  screenCaptureActive: boolean;
+  emergencyStop: boolean;
+  foregroundServiceRunning: boolean;
+  batteryLevel: number | null;
+  networkType: string | null;
+  lastPingAt: string;
+  lastScreen: AndroidScreenSummary | null;
+  lastFrameDataUrl: string | null;
+  lastFrameAt: string | null;
+} | null = null;
+let cachedTabs: BrowserTabInfo[] = [];
+const dashboardSockets = new Set<WebSocket>();
+const pendingCommands = new Map<
+  string,
+  { resolve: (val: any) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
+>();
+const pendingAndroidCommands = new Map<
+  string,
+  { resolve: (val: any) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
+>();
+const pendingApprovals = new Map<
+  string,
+  { info: PendingBrowserApproval; resolve: (approved: boolean) => void; timer: NodeJS.Timeout }
+>();
+let activeTask: BrowserTaskRun | null = null;
+let stopTaskRequested = false;
+
+let playwrightLive: PlaywrightLiveState = {
+  running: false,
+  viewport: 'desktop',
+  dimensions: { width: 1440, height: 900 },
+  currentUrl: null,
+  title: null,
+  lastActionLabel: null,
+  lastFrameDataUrl: null,
+  lastUpdatedAt: null,
+  isTaskRunning: false,
+  lastGoal: null,
+  lastAnswer: null,
+  steps: []
+};
+
+export function getPlaywrightLiveState(): PlaywrightLiveState {
+  return { ...playwrightLive, steps: [...playwrightLive.steps] };
+}
+
+export function publishPlaywrightUpdate(patch: Partial<PlaywrightLiveState>): PlaywrightLiveState {
+  playwrightLive = {
+    ...playwrightLive,
+    ...patch,
+    lastUpdatedAt: new Date().toISOString()
+  };
+  broadcastDashboard({ type: 'playwright_state', playwright: getPlaywrightLiveState() });
+  return getPlaywrightLiveState();
+}
+
+export function logBrowserEvent(entry: Omit<BrowserActionLogEntry, 'id' | 'timestamp'>): BrowserActionLogEntry {
+  return appendLog(entry);
+}
+
+function safeJsonSend(ws: WebSocket | null | undefined, payload: Record<string, any>): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {}
+  }
+}
+
+export function isValidWebUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function appendLog(entry: Omit<BrowserActionLogEntry, 'id' | 'timestamp'>): BrowserActionLogEntry {
+  const full: BrowserActionLogEntry = {
+    id: `blog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    ...entry
+  };
+  state.logs = [full, ...state.logs].slice(0, 100);
+  persistState();
+  broadcastDashboard({ type: 'log', entry: full });
+  return full;
+}
+
+export function getAndroidBridgeStatus(): AndroidBridgeState {
+  const connected = Boolean(androidSocket && androidSocket.readyState === WebSocket.OPEN && androidMeta);
+  const pairedAndroidCount = state.tokenHashes.filter((t) => t.deviceType === 'android').length;
+  return {
+    connected,
+    deviceId: connected ? androidMeta!.tokenId : null,
+    label: connected ? androidMeta!.label : null,
+    model: connected ? androidMeta!.model : null,
+    osVersion: connected ? androidMeta!.osVersion : null,
+    appVersion: connected ? androidMeta!.appVersion : null,
+    accessibilityEnabled: connected ? androidMeta!.accessibilityEnabled : false,
+    screenCaptureEnabled: connected ? androidMeta!.screenCaptureEnabled : false,
+    screenCaptureActive: connected ? androidMeta!.screenCaptureActive : false,
+    emergencyStop: connected ? androidMeta!.emergencyStop : false,
+    foregroundServiceRunning: connected ? androidMeta!.foregroundServiceRunning : false,
+    batteryLevel: connected ? androidMeta!.batteryLevel : null,
+    networkType: connected ? androidMeta!.networkType : null,
+    connectedAt: connected ? androidMeta!.connectedAt : null,
+    lastPingAt: connected ? androidMeta!.lastPingAt : null,
+    lastScreen: connected ? androidMeta!.lastScreen : null,
+    lastFrameDataUrl: connected ? androidMeta!.lastFrameDataUrl : null,
+    lastFrameAt: connected ? androidMeta!.lastFrameAt : null,
+    pairedAndroidCount
+  };
+}
+
+export function getBrowserAgentStatus() {
+  const now = Date.now();
+  const validCode = activePairingCode && activePairingCode.expiresAt > now ? activePairingCode : null;
+  if (!validCode) activePairingCode = null;
+  const connected = Boolean(
+    state.extensionEnabled && extensionSocket && extensionSocket.readyState === WebSocket.OPEN
+  );
+
+  return {
+    activeEngine: state.activeEngine,
+    extensionEnabled: state.extensionEnabled,
+    connected,
+    extensionLabel: connected ? extensionMeta?.label || 'Chrome Companion' : null,
+    connectedAt: connected ? extensionMeta?.connectedAt || null : null,
+    lastPingAt: connected ? extensionMeta?.lastPingAt || null : null,
+    pairedDeviceCount: state.tokenHashes.length,
+    pairedDevices: state.tokenHashes.map((t) => ({
+      id: t.id,
+      label: t.label,
+      deviceType: t.deviceType || 'chrome_extension',
+      model: t.model || null,
+      osVersion: t.osVersion || null,
+      appVersion: t.appVersion || null,
+      createdAt: t.createdAt,
+      lastSeenAt: t.lastSeenAt || null
+    })),
+    android: getAndroidBridgeStatus(),
+    pairingCode: validCode ? validCode.code : null,
+    pairingCodeExpiresAt: validCode ? new Date(validCode.expiresAt).toISOString() : null,
+    confirmMode: state.confirmMode,
+    tabs: connected ? cachedTabs : [],
+    activeTask,
+    playwright: getPlaywrightLiveState(),
+    pendingApproval: Array.from(pendingApprovals.values())[0]?.info || null,
+    logs: state.logs.slice(0, 40)
+  };
+}
+
+export async function setBrowserEngine(engine: BrowserEngine): Promise<ReturnType<typeof getBrowserAgentStatus>> {
+  const target: BrowserEngine = engine === 'extension' ? 'extension' : 'playwright';
+  state.activeEngine = target;
+  state.extensionEnabled = target === 'extension';
+  persistState();
+
+  if (target === 'playwright') {
+    if (extensionSocket) {
+      try {
+        extensionSocket.close(4002, 'Switched to built-in Playwright browser');
+      } catch {}
+      extensionSocket = null;
+      extensionMeta = null;
+    }
+    cachedTabs = [];
+    for (const [, p] of pendingCommands) {
+      clearTimeout(p.timer);
+      p.reject(new Error('Extension browser was switched off in favor of the built-in Playwright browser.'));
+    }
+    pendingCommands.clear();
+    appendLog({
+      action: 'engine_switch',
+      detail: 'Switched to Vixora Built-In Browser (Playwright Chromium) and paused Chrome Extension.',
+      status: 'ok',
+      source: 'direct'
+    });
+  } else {
+    await closeBrowser().catch(() => {});
+    publishPlaywrightUpdate({
+      running: false,
+      lastActionLabel: 'Switched to Chrome Companion Extension mode',
+      isTaskRunning: false
+    });
+    appendLog({
+      action: 'engine_switch',
+      detail: 'Switched to Chrome Companion Extension mode (closed Playwright Chromium).',
+      status: 'ok',
+      source: 'direct'
+    });
+  }
+
+  broadcastDashboard();
+  return getBrowserAgentStatus();
+}
+
+function broadcastDashboard(payload?: Record<string, any>): void {
+  const msg = payload || { type: 'state', state: getBrowserAgentStatus() };
+  for (const sock of dashboardSockets) {
+    if (sock.readyState === WebSocket.OPEN) {
+      safeJsonSend(sock, msg);
+    } else {
+      dashboardSockets.delete(sock);
+    }
+  }
+}
+
+export function generatePairingCode(): { code: string; expiresAt: string } {
+  const num = crypto.randomInt(100000, 999999);
+  const code = String(num);
+  const expiresAt = Date.now() + 10 * 60 * 1000;
+  activePairingCode = { code, expiresAt, attempts: 0 };
+  broadcastDashboard();
+  return { code, expiresAt: new Date(expiresAt).toISOString() };
+}
+
+function cleanMetaString(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+  return trimmed || undefined;
+}
+
+export function exchangePairingCode(
+  codeInput: string,
+  browserLabel?: string,
+  meta?: PairedDeviceMeta
+): { token: string; deviceId: string; deviceType: PairedDeviceType } {
+  const code = String(codeInput || '').trim();
+  if (!activePairingCode || Date.now() > activePairingCode.expiresAt) {
+    activePairingCode = null;
+    throw new Error('Pairing code expired. Generate a new code in Vixora /browser.');
+  }
+  const a = Buffer.from(code, 'utf8');
+  const b = Buffer.from(activePairingCode.code, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    activePairingCode.attempts += 1;
+    if (activePairingCode.attempts >= 5) {
+      activePairingCode = null;
+      broadcastDashboard();
+      throw new Error('Too many failed attempts. Generate a new pairing code in Vixora /browser.');
+    }
+    throw new Error('Invalid pairing code. Check the 6-digit code in Vixora /browser.');
+  }
+  activePairingCode = null;
+
+  const deviceType: PairedDeviceType = meta?.deviceType === 'android' ? 'android' : 'chrome_extension';
+  const rawToken = `vxbr_${crypto.randomBytes(24).toString('base64url')}`;
+  const deviceId = `${deviceType === 'android' ? 'and' : 'dev'}_${Date.now().toString(36)}`;
+  const fallbackLabel = deviceType === 'android' ? 'Android Mobile Bridge' : 'Chrome Companion';
+  const label = cleanMetaString(browserLabel, 60) || fallbackLabel;
+
+  state.tokenHashes = [
+    {
+      id: deviceId,
+      label,
+      hash: sha256(rawToken),
+      createdAt: new Date().toISOString(),
+      deviceType,
+      model: cleanMetaString(meta?.model, 80),
+      osVersion: cleanMetaString(meta?.osVersion, 40),
+      appVersion: cleanMetaString(meta?.appVersion, 40)
+    },
+    ...state.tokenHashes.slice(0, 9)
+  ];
+  persistState();
+  appendLog({
+    action: 'paired',
+    detail: `Paired ${deviceType === 'android' ? 'Android device' : 'browser'} "${label}".`,
+    status: 'ok',
+    source: deviceType === 'android' ? 'android' : 'direct'
+  });
+  broadcastDashboard();
+  return { token: rawToken, deviceId, deviceType };
+}
+
+function rejectPendingAndroidCommands(reason: string): void {
+  for (const [, p] of pendingAndroidCommands) {
+    clearTimeout(p.timer);
+    p.reject(new Error(reason));
+  }
+  pendingAndroidCommands.clear();
+}
+
+export function disconnectAndroidDevice(reason = 'Disconnected by user.'): boolean {
+  if (!androidSocket) return false;
+  try {
+    androidSocket.close(4003, reason.slice(0, 120));
+  } catch {}
+  androidSocket = null;
+  androidMeta = null;
+  rejectPendingAndroidCommands(reason);
+  appendLog({ action: 'android_disconnected', detail: reason, status: 'info', source: 'android' });
+  broadcastDashboard();
+  return true;
+}
+
+export function revokePairedDevice(deviceId: string): boolean {
+  const cleanId = String(deviceId || '').trim();
+  if (!cleanId) return false;
+  const target = state.tokenHashes.find((t) => t.id === cleanId);
+  if (!target) return false;
+  state.tokenHashes = state.tokenHashes.filter((t) => t.id !== cleanId);
+  persistState();
+
+  if (extensionMeta?.tokenId === cleanId && extensionSocket) {
+    try {
+      extensionSocket.close(4001, 'Device revoked');
+    } catch {}
+    extensionSocket = null;
+    extensionMeta = null;
+    cachedTabs = [];
+    for (const [, p] of pendingCommands) {
+      clearTimeout(p.timer);
+      p.reject(new Error('Browser disconnected and unpaired.'));
+    }
+    pendingCommands.clear();
+  }
+
+  if (androidMeta?.tokenId === cleanId && androidSocket) {
+    try {
+      androidSocket.close(4001, 'Device revoked');
+    } catch {}
+    androidSocket = null;
+    androidMeta = null;
+    rejectPendingAndroidCommands('Android device revoked and unpaired.');
+  }
+
+  appendLog({
+    action: 'revoke_device',
+    detail: `Revoked ${target.deviceType === 'android' ? 'Android device' : 'browser'} "${target.label}".`,
+    status: 'info',
+    source: target.deviceType === 'android' ? 'android' : 'direct'
+  });
+  broadcastDashboard();
+  return true;
+}
+
+export function revokeAllPairedBrowsers(): void {
+  state.tokenHashes = [];
+  activePairingCode = null;
+  persistState();
+  if (extensionSocket) {
+    try {
+      extensionSocket.close(4001, 'Revoked');
+    } catch {}
+    extensionSocket = null;
+    extensionMeta = null;
+  }
+  if (androidSocket) {
+    try {
+      androidSocket.close(4001, 'Revoked');
+    } catch {}
+    androidSocket = null;
+    androidMeta = null;
+  }
+  cachedTabs = [];
+  for (const [, p] of pendingCommands) {
+    clearTimeout(p.timer);
+    p.reject(new Error('Browser disconnected and unpaired.'));
+  }
+  pendingCommands.clear();
+  rejectPendingAndroidCommands('Android device disconnected and unpaired.');
+  for (const [, a] of pendingApprovals) {
+    clearTimeout(a.timer);
+    a.resolve(false);
+  }
+  pendingApprovals.clear();
+  appendLog({ action: 'revoke', detail: 'Revoked all paired Chrome and Android sessions.', status: 'info', source: 'direct' });
+  broadcastDashboard();
+}
+
+export function setConfirmMode(mode: 'sensitive' | 'every'): void {
+  state.confirmMode = mode === 'every' ? 'every' : 'sensitive';
+  persistState();
+  broadcastDashboard();
+}
+
+export function resolveApproval(approvalId: string, approved: boolean): boolean {
+  const entry = pendingApprovals.get(approvalId);
+  if (!entry) return false;
+  clearTimeout(entry.timer);
+  pendingApprovals.delete(approvalId);
+  entry.resolve(approved);
+  broadcastDashboard();
+  return true;
+}
+
+export function stopActiveBrowserTask(): boolean {
+  stopTaskRequested = true;
+  for (const [, a] of pendingApprovals) {
+    clearTimeout(a.timer);
+    a.resolve(false);
+  }
+  pendingApprovals.clear();
+  if (activeTask && (activeTask.status === 'running' || activeTask.status === 'awaiting_approval')) {
+    activeTask.status = 'stopped';
+    activeTask.finishedAt = new Date().toISOString();
+    activeTask.finalMessage = 'Task stopped by user.';
+    broadcastDashboard();
+    return true;
+  }
+  return false;
+}
+
+function findTokenRecord(rawToken: string) {
+  const clean = String(rawToken || '').trim();
+  if (!clean) return null;
+  const hashed = sha256(clean);
+  return (
+    state.tokenHashes.find((t) => {
+      try {
+        return crypto.timingSafeEqual(Buffer.from(t.hash, 'hex'), Buffer.from(hashed, 'hex'));
+      } catch {
+        return false;
+      }
+    }) || null
+  );
+}
+
+function extractWsToken(reqUrl: URL, request: IncomingMessage): string {
+  const authHeader = String(request.headers.authorization || '').trim();
+  if (/^Bearer\s+/i.test(authHeader)) {
+    return authHeader.replace(/^Bearer\s+/i, '').trim();
+  }
+  return reqUrl.searchParams.get('token') || '';
+}
+
+function handleAndroidWsConnection(ws: WebSocket, request: IncomingMessage, reqUrl: URL): void {
+  const token = extractWsToken(reqUrl, request);
+  const record = findTokenRecord(token);
+  if (!record || record.deviceType !== 'android') {
+    try {
+      ws.close(4001, 'Unauthorized Android pairing token');
+    } catch {}
+    return;
+  }
+
+  if (androidSocket && androidSocket !== ws) {
+    try {
+      androidSocket.close(1000, 'Replaced by newer Android bridge connection');
+    } catch {}
+  }
+
+  androidSocket = ws;
+  const nowIso = new Date().toISOString();
+  record.lastSeenAt = nowIso;
+  persistState();
+  androidMeta = {
+    connectedAt: nowIso,
+    tokenId: record.id,
+    label: record.label,
+    model: record.model || null,
+    osVersion: record.osVersion || null,
+    appVersion: record.appVersion || null,
+    accessibilityEnabled: false,
+    screenCaptureEnabled: false,
+    screenCaptureActive: false,
+    emergencyStop: false,
+    foregroundServiceRunning: true,
+    batteryLevel: null,
+    networkType: null,
+    lastPingAt: nowIso,
+    lastScreen: null,
+    lastFrameDataUrl: null,
+    lastFrameAt: null
+  };
+  safeJsonSend(ws, {
+    type: 'connected',
+    serverTime: nowIso,
+    deviceId: record.id,
+    deviceType: 'android',
+    confirmMode: state.confirmMode
+  });
+  appendLog({
+    action: 'android_connected',
+    detail: `Android bridge "${record.label}" connected.`,
+    status: 'ok',
+    source: 'android'
+  });
+  broadcastDashboard();
+
+  ws.on('message', (raw) => {
+    const rawStr = String(raw);
+    if (rawStr.length > 2_500_000) return;
+    let msg: any;
+    try {
+      msg = JSON.parse(rawStr);
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    const msgNow = new Date().toISOString();
+
+    if (msg.type === 'ping') {
+      if (androidMeta) {
+        androidMeta.lastPingAt = msgNow;
+        if (typeof msg.batteryLevel === 'number' && msg.batteryLevel >= 0 && msg.batteryLevel <= 100) {
+          androidMeta.batteryLevel = Math.round(msg.batteryLevel);
+        }
+        if (typeof msg.networkType === 'string') {
+          androidMeta.networkType = cleanMetaString(msg.networkType, 32) || null;
+        }
+      }
+      safeJsonSend(ws, { type: 'pong', serverTime: msgNow });
+      return;
+    }
+
+    if (msg.type === 'device_status' && androidMeta) {
+      androidMeta.lastPingAt = msgNow;
+      if (typeof msg.accessibilityEnabled === 'boolean') androidMeta.accessibilityEnabled = msg.accessibilityEnabled;
+      if (typeof msg.screenCaptureEnabled === 'boolean') androidMeta.screenCaptureEnabled = msg.screenCaptureEnabled;
+      if (typeof msg.screenCaptureActive === 'boolean') androidMeta.screenCaptureActive = msg.screenCaptureActive;
+      if (typeof msg.emergencyStop === 'boolean') androidMeta.emergencyStop = msg.emergencyStop;
+      if (typeof msg.foregroundServiceRunning === 'boolean') androidMeta.foregroundServiceRunning = msg.foregroundServiceRunning;
+      if (typeof msg.batteryLevel === 'number' && msg.batteryLevel >= 0 && msg.batteryLevel <= 100) {
+        androidMeta.batteryLevel = Math.round(msg.batteryLevel);
+      }
+      if (typeof msg.networkType === 'string') androidMeta.networkType = cleanMetaString(msg.networkType, 32) || null;
+      if (typeof msg.model === 'string') androidMeta.model = cleanMetaString(msg.model, 80) || androidMeta.model;
+      if (typeof msg.osVersion === 'string') androidMeta.osVersion = cleanMetaString(msg.osVersion, 40) || androidMeta.osVersion;
+      if (typeof msg.appVersion === 'string') androidMeta.appVersion = cleanMetaString(msg.appVersion, 40) || androidMeta.appVersion;
+      broadcastDashboard();
+      return;
+    }
+
+    if (msg.type === 'screen_event' && androidMeta) {
+      androidMeta.lastPingAt = msgNow;
+      const pkg = cleanMetaString(msg.packageName, 160);
+      if (pkg) {
+        androidMeta.lastScreen = {
+          packageName: pkg,
+          activityName: cleanMetaString(msg.activityName, 200),
+          windowTitle: cleanMetaString(msg.windowTitle, 160),
+          isChrome: Boolean(msg.isChrome),
+          elementCount: typeof msg.elementCount === 'number' ? Math.max(0, Math.min(2000, Math.round(msg.elementCount))) : undefined,
+          updatedAt: msgNow
+        };
+        broadcastDashboard({ type: 'android_state', android: getAndroidBridgeStatus() });
+      }
+      return;
+    }
+
+    if (msg.type === 'screen_frame' && androidMeta) {
+      const dataUrl = typeof msg.dataUrl === 'string' ? msg.dataUrl : '';
+      if (/^data:image\/(jpeg|png);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl) && dataUrl.length <= 2_000_000) {
+        androidMeta.lastFrameDataUrl = dataUrl;
+        androidMeta.lastFrameAt = msgNow;
+        androidMeta.screenCaptureActive = true;
+        broadcastDashboard({ type: 'android_state', android: getAndroidBridgeStatus() });
+      }
+      return;
+    }
+
+    if (msg.type === 'emergency_stop' && androidMeta) {
+      androidMeta.emergencyStop = Boolean(msg.active !== false);
+      if (androidMeta.emergencyStop) {
+        rejectPendingAndroidCommands('Emergency STOP activated on Android device.');
+        appendLog({
+          action: 'android_emergency_stop',
+          detail: `Emergency STOP triggered on "${androidMeta.label}".`,
+          status: 'blocked',
+          source: 'android'
+        });
+      } else {
+        appendLog({
+          action: 'android_resume',
+          detail: `Emergency STOP cleared on "${androidMeta.label}".`,
+          status: 'info',
+          source: 'android'
+        });
+      }
+      broadcastDashboard();
+      return;
+    }
+
+    if (msg.type === 'command_ack' && typeof msg.requestId === 'string') {
+      broadcastDashboard({
+        type: 'android_ack',
+        requestId: msg.requestId,
+        status: cleanMetaString(msg.status, 40) || 'accepted'
+      });
+      return;
+    }
+
+    if (msg.type === 'command_result' && typeof msg.requestId === 'string') {
+      const pending = pendingAndroidCommands.get(msg.requestId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingAndroidCommands.delete(msg.requestId);
+        if (msg.ok) {
+          pending.resolve(msg.result ?? {});
+        } else {
+          pending.reject(new Error(cleanMetaString(msg.error, 240) || 'Android command failed.'));
+        }
+      }
+      return;
+    }
+  });
+
+  const onDisconnect = () => {
+    if (androidSocket === ws) {
+      androidSocket = null;
+      androidMeta = null;
+      rejectPendingAndroidCommands('Android Mobile Bridge disconnected during command.');
+      appendLog({
+        action: 'android_disconnected',
+        detail: `Android bridge "${record.label}" disconnected.`,
+        status: 'info',
+        source: 'android'
+      });
+      broadcastDashboard();
+    }
+  };
+  ws.on('close', onDisconnect);
+  ws.on('error', onDisconnect);
+}
+
+export async function sendAndroidCommand(
+  command: string,
+  params: Record<string, any> = {},
+  timeoutMs = 15000,
+  source: BrowserActionLogEntry['source'] = 'android'
+): Promise<any> {
+  if (!ANDROID_ALLOWED_COMMANDS.has(command)) {
+    throw new Error(`Unsupported Android command "${command}".`);
+  }
+  if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) {
+    throw new Error('No Android Mobile Bridge is currently connected. Pair and start the Android app first.');
+  }
+  if (androidMeta?.emergencyStop && command !== 'device_info' && command !== 'stop_screen_capture') {
+    throw new Error('Emergency STOP is active on the Android device. Clear it on the phone before sending commands.');
+  }
+  if ((command === 'open_url' || command === 'chrome_navigate') && !isValidWebUrl(String(params.url || ''))) {
+    throw new Error('Only http:// and https:// URLs are allowed.');
+  }
+
+  const requestId = `acmd_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingAndroidCommands.delete(requestId);
+      reject(new Error(`Android command "${command}" timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, Math.max(2000, Math.min(45000, timeoutMs)));
+
+    pendingAndroidCommands.set(requestId, { resolve, reject, timer });
+    safeJsonSend(androidSocket, { type: 'command', requestId, command, params, issuedAt: new Date().toISOString() });
+
+    if (command !== 'inspect_screen' && command !== 'device_info' && command !== 'get_screen_text') {
+      appendLog({
+        action: `android:${command}`,
+        detail: cleanMetaString(params.url || params.text || params.packageName || params.direction || 'executed', 120) || command,
+        status: 'info',
+        url: typeof params.url === 'string' ? params.url : undefined,
+        source
+      });
+    }
+  });
+}
+
+export function triggerAndroidEmergencyStop(active = true): boolean {
+  if (androidMeta) {
+    androidMeta.emergencyStop = active;
+  }
+  if (active) {
+    rejectPendingAndroidCommands('Emergency STOP triggered by user.');
+  }
+  if (androidSocket && androidSocket.readyState === WebSocket.OPEN) {
+    safeJsonSend(androidSocket, { type: 'emergency_stop', active, issuedAt: new Date().toISOString() });
+    appendLog({
+      action: active ? 'android_emergency_stop' : 'android_resume',
+      detail: active ? 'Sent Emergency STOP to Android device.' : 'Sent resume signal to Android device.',
+      status: active ? 'blocked' : 'info',
+      source: 'android'
+    });
+    broadcastDashboard();
+    return true;
+  }
+  broadcastDashboard();
+  return false;
+}
+
+export function handleBrowserWsConnection(ws: WebSocket, request: IncomingMessage): void {
+  const reqUrl = new URL(request.url || '/ws/browser', 'http://127.0.0.1');
+  const role = reqUrl.searchParams.get('role') || 'dashboard';
+
+  if (role === 'dashboard') {
+    dashboardSockets.add(ws);
+    safeJsonSend(ws, { type: 'state', state: getBrowserAgentStatus() });
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === 'ping') safeJsonSend(ws, { type: 'pong' });
+      } catch {}
+    });
+    ws.on('close', () => dashboardSockets.delete(ws));
+    ws.on('error', () => dashboardSockets.delete(ws));
+    return;
+  }
+
+  if (role === 'android') {
+    handleAndroidWsConnection(ws, request, reqUrl);
+    return;
+  }
+
+  if (!state.extensionEnabled) {
+    try {
+      ws.close(4002, 'Extension browser mode is switched off. Select Chrome Extension in Vixora /browser.');
+    } catch {}
+    return;
+  }
+
+  const token = extractWsToken(reqUrl, request);
+  const record = findTokenRecord(token);
+  if (!record) {
+    try {
+      ws.close(4001, 'Unauthorized pairing token');
+    } catch {}
+    return;
+  }
+
+  if (extensionSocket && extensionSocket !== ws) {
+    try {
+      extensionSocket.close(1000, 'Replaced by newer extension connection');
+    } catch {}
+  }
+
+  extensionSocket = ws;
+  const nowIso = new Date().toISOString();
+  record.lastSeenAt = nowIso;
+  persistState();
+  extensionMeta = { connectedAt: nowIso, tokenId: record.id, label: record.label, lastPingAt: nowIso };
+  safeJsonSend(ws, { type: 'connected', serverTime: nowIso });
+  appendLog({ action: 'connected', detail: `Chrome Companion "${record.label}" connected.`, status: 'ok', source: 'direct' });
+  broadcastDashboard();
+
+  ws.on('message', (raw) => {
+    let msg: any;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    if (msg.type === 'ping') {
+      if (extensionMeta) extensionMeta.lastPingAt = new Date().toISOString();
+      safeJsonSend(ws, { type: 'pong' });
+      return;
+    }
+    if (msg.type === 'tabs_sync' && Array.isArray(msg.tabs)) {
+      cachedTabs = msg.tabs.slice(0, 60);
+      broadcastDashboard();
+      return;
+    }
+    if (msg.type === 'command_result' && msg.requestId) {
+      const pending = pendingCommands.get(msg.requestId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingCommands.delete(msg.requestId);
+        if (msg.ok) {
+          pending.resolve(msg.result);
+        } else {
+          pending.reject(new Error(msg.error || 'Chrome command failed.'));
+        }
+      }
+    }
+  });
+
+  const onDisconnect = () => {
+    if (extensionSocket === ws) {
+      extensionSocket = null;
+      extensionMeta = null;
+      cachedTabs = [];
+      for (const [, p] of pendingCommands) {
+        clearTimeout(p.timer);
+        p.reject(new Error('Chrome Companion disconnected during command.'));
+      }
+      pendingCommands.clear();
+      appendLog({ action: 'disconnected', detail: 'Chrome Companion disconnected.', status: 'info', source: 'direct' });
+      broadcastDashboard();
+    }
+  };
+  ws.on('close', onDisconnect);
+  ws.on('error', onDisconnect);
+}
+
+export async function sendBrowserCommand(
+  command: string,
+  params: Record<string, any> = {},
+  timeoutMs = 15000,
+  source: BrowserActionLogEntry['source'] = 'direct'
+): Promise<any> {
+  if (!state.extensionEnabled) {
+    throw new Error(
+      'Chrome Extension browser mode is switched off. Switch to Chrome Extension in /browser or tell Vixora to use the Chrome Extension.'
+    );
+  }
+  if (!extensionSocket || extensionSocket.readyState !== WebSocket.OPEN) {
+    throw new Error(
+      'Your Chrome browser is not connected yet. Open /browser in Vixora, download the Chrome Companion extension, load it in chrome://extensions, and pair with the 6-digit code.'
+    );
+  }
+
+  if ((command === 'navigate' || command === 'open_tab') && !isValidWebUrl(String(params.url || ''))) {
+    throw new Error('Only http:// and https:// URLs are allowed.');
+  }
+
+  const requestId = `bcmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingCommands.delete(requestId);
+      reject(new Error(`Browser command "${command}" timed out after ${Math.round(timeoutMs / 1000)}s.`));
+    }, timeoutMs);
+
+    pendingCommands.set(requestId, { resolve, reject, timer });
+    safeJsonSend(extensionSocket, { type: 'command', requestId, command, params });
+
+    if (command !== 'get_page_snapshot' && command !== 'list_tabs') {
+      appendLog({
+        action: command,
+        detail: params.url ? String(params.url) : params.selector || params.direction || `tab ${params.tabId ?? 'active'}`,
+        status: 'info',
+        url: typeof params.url === 'string' ? params.url : undefined,
+        source
+      });
+    }
+  });
+}
+
+const SENSITIVE_ACTION_REGEX =
+  /\b(pay|payment|checkout|purchase|buy\s+now|place\s+order|delete|remove\s+account|destroy|publish|post\s+now|send\s+message|send\s+email|transfer|wire|withdraw|confirm\s+order|sign\s+out|log\s+out|revoke|unsubscribe|deactivate)\b/i;
+
+function checkActionNeedsApproval(
+  action: string,
+  params: Record<string, any>,
+  elements: Array<{ idx: number; text?: string; sensitive?: boolean; type?: string }>
+): string | null {
+  if (state.confirmMode === 'every') {
+    return 'Confirmation mode is set to confirm every browser action.';
+  }
+  if (action === 'click') {
+    const matched = elements.find((e) => e.idx === params.idx);
+    const label = `${matched?.text || ''} ${params.selector || ''}`.trim();
+    if (matched?.sensitive) return 'Interacting with a sensitive payment/credential element.';
+    if (SENSITIVE_ACTION_REGEX.test(label)) {
+      return `Action "${label.slice(0, 50)}" looks sensitive (payment, publish, send, or delete).`;
+    }
+  }
+  if (action === 'type') {
+    const matched = elements.find((e) => e.idx === params.idx);
+    if (matched?.sensitive) return 'Blocked typing into sensitive password/payment input.';
+    if (params.pressEnter && SENSITIVE_ACTION_REGEX.test(String(params.value || ''))) {
+      return 'Submitting text that may trigger a sensitive action.';
+    }
+  }
+  if (action === 'close_tab') {
+    return 'Closing an open browser tab.';
+  }
+  return null;
+}
+
+async function waitForUserApproval(info: PendingBrowserApproval): Promise<boolean> {
+  if (activeTask) {
+    activeTask.status = 'awaiting_approval';
+  }
+  broadcastDashboard();
+
+  return await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      pendingApprovals.delete(info.id);
+      resolve(false);
+    }, 90000);
+    pendingApprovals.set(info.id, { info, resolve, timer });
+    broadcastDashboard();
+  });
+}
+
+function createPlannerAi() {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('Gemini API key is not configured on the server. Check Settings > Secrets.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+  });
+}
+
+export async function runAutonomousBrowserTask(
+  goal: string,
+  options: { maxSteps?: number; source?: BrowserActionLogEntry['source'] } = {}
+): Promise<BrowserTaskRun> {
+  const cleanGoal = String(goal || '').trim();
+  if (!cleanGoal) throw new Error('Please provide a task for Vixora to perform in your Chrome browser.');
+  if (!extensionSocket || extensionSocket.readyState !== WebSocket.OPEN) {
+    throw new Error(
+      'Your Chrome browser is not connected yet. Go to /browser, install the Vixora Chrome Companion extension, and pair it first.'
+    );
+  }
+  if (activeTask && (activeTask.status === 'running' || activeTask.status === 'awaiting_approval')) {
+    throw new Error('Another browser task is already running. Stop it or wait for it to finish.');
+  }
+
+  const maxSteps = Math.max(1, Math.min(12, Number(options.maxSteps) || 8));
+  const source = options.source || 'task';
+  stopTaskRequested = false;
+
+  activeTask = {
+    id: `btask_${Date.now().toString(36)}`,
+    goal: cleanGoal,
+    status: 'running',
+    steps: [],
+    startedAt: new Date().toISOString()
+  };
+  broadcastDashboard();
+
+  const ai = createPlannerAi();
+  const historySummary: string[] = [];
+
+  try {
+    for (let step = 1; step <= maxSteps; step++) {
+      if (stopTaskRequested) {
+        activeTask.status = 'stopped';
+        activeTask.finalMessage = 'Stopped by user.';
+        break;
+      }
+
+      let tabs: BrowserTabInfo[] = [];
+      let snapshot: any = null;
+      try {
+        const snapRes = await sendBrowserCommand('get_page_snapshot', { maxElements: 60, maxTextLen: 2600 }, 15000, source);
+        snapshot = snapRes?.snapshot || null;
+        tabs = Array.isArray(snapRes?.tabs) ? snapRes.tabs : [];
+      } catch (snapErr: any) {
+        const listRes = await sendBrowserCommand('list_tabs', {}, 10000, source).catch(() => ({ tabs: [] }));
+        tabs = Array.isArray(listRes?.tabs) ? listRes.tabs : [];
+        snapshot = { title: 'Internal/Unreadable tab', url: '', textExcerpt: snapErr?.message || '', elements: [] };
+      }
+
+      const planPrompt = `User goal: ${cleanGoal}
+Step ${step} of ${maxSteps}.
+
+OPEN CHROME TABS:
+${tabs.map((t) => `- [tabId=${t.id}]${t.active ? ' (ACTIVE)' : ''} ${t.title} — ${t.url}`).join('\n') || '(none)'}
+
+ACTIVE PAGE SNAPSHOT:
+Title: ${snapshot?.title || 'Unknown'}
+URL: ${snapshot?.url || 'Unknown'}
+Scroll: ${snapshot?.scrollY ?? 0} / ${snapshot?.scrollHeight ?? 0}
+Visible text excerpt:
+${String(snapshot?.textExcerpt || '').slice(0, 2200)}
+
+INTERACTIVE ELEMENTS (use "idx" or "selector"):
+${(snapshot?.elements || [])
+  .slice(0, 55)
+  .map((e: any) => `[idx=${e.idx}] <${e.tag}${e.type ? ` type=${e.type}` : ''}>${e.sensitive ? ' [SENSITIVE-DO-NOT-TYPE]' : ''} text="${e.text || ''}"${e.value ? ` val="${e.value}"` : ''}${e.href ? ` href="${e.href}"` : ''}`)
+  .join('\n') || '(none)'}
+
+ACTIONS ALREADY TAKEN:
+${historySummary.join('\n') || '(none yet)'}
+
+Decide the SINGLE best next action to accomplish the user goal.
+- If the goal is already completed or you have the requested answer from the page, return action="done" with a clear, helpful message in "finalMessage".
+- If you need the user to sign in, solve a CAPTCHA, enter a password/OTP, or clarify something, return action="ask_user" with "finalMessage".
+- Only use http:// or https:// URLs for "navigate" or "open_tab".
+- Never try to type into [SENSITIVE-DO-NOT-TYPE] fields.`;
+
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: planPrompt,
+        system_instruction:
+          'You are Vixora Chrome Browser Agent. You plan safe, minimal, precise steps to operate the user’s real signed-in Chrome browser. Output strictly valid JSON matching the schema.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              thought: { type: 'string' },
+              action: {
+                type: 'string',
+                enum: [
+                  'navigate',
+                  'open_tab',
+                  'switch_tab',
+                  'close_tab',
+                  'click',
+                  'type',
+                  'select',
+                  'scroll',
+                  'press_key',
+                  'extract_text',
+                  'done',
+                  'ask_user'
+                ]
+              },
+              url: { type: 'string' },
+              tabId: { type: 'integer' },
+              idx: { type: 'integer' },
+              selector: { type: 'string' },
+              value: { type: 'string' },
+              pressEnter: { type: 'boolean' },
+              direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'] },
+              key: { type: 'string' },
+              finalMessage: { type: 'string' }
+            },
+            required: ['thought', 'action']
+          }
+        }
+      });
+
+      const rawText = (interaction.output_text || '').trim();
+      let plan: any;
+      try {
+        plan = JSON.parse(rawText);
+      } catch {
+        throw new Error('Browser planner returned an invalid action response.');
+      }
+
+      if (plan.action === 'done' || plan.action === 'ask_user') {
+        const msg = plan.finalMessage || plan.thought || 'Finished browser task.';
+        activeTask.steps.push({
+          step,
+          action: plan.action,
+          thought: plan.thought,
+          detail: msg,
+          status: 'ok',
+          timestamp: new Date().toISOString()
+        });
+        activeTask.status = 'completed';
+        activeTask.finalMessage = msg;
+        activeTask.finishedAt = new Date().toISOString();
+        appendLog({ action: plan.action, detail: msg.slice(0, 140), status: 'ok', source });
+        break;
+      }
+
+      const cmdParams: Record<string, any> = {};
+      if (typeof plan.url === 'string' && plan.url) cmdParams.url = plan.url;
+      if (typeof plan.tabId === 'number') cmdParams.tabId = plan.tabId;
+      if (typeof plan.idx === 'number') cmdParams.idx = plan.idx;
+      if (typeof plan.selector === 'string' && plan.selector) cmdParams.selector = plan.selector;
+      if (typeof plan.value === 'string') cmdParams.value = plan.value;
+      if (typeof plan.pressEnter === 'boolean') cmdParams.pressEnter = plan.pressEnter;
+      if (typeof plan.direction === 'string') cmdParams.direction = plan.direction;
+      if (typeof plan.key === 'string') cmdParams.key = plan.key;
+
+      const reason = checkActionNeedsApproval(plan.action, cmdParams, snapshot?.elements || []);
+      if (reason) {
+        const stepIdx = activeTask.steps.length;
+        const summary = `${plan.action}${cmdParams.url ? ` → ${cmdParams.url}` : ''}${typeof cmdParams.idx === 'number' ? ` element #${cmdParams.idx}` : ''}${cmdParams.value ? ` "${cmdParams.value.slice(0, 40)}"` : ''}`;
+        activeTask.steps.push({
+          step,
+          action: plan.action,
+          thought: plan.thought,
+          detail: `Awaiting approval: ${summary}`,
+          status: 'pending',
+          timestamp: new Date().toISOString()
+        });
+        appendLog({ action: plan.action, detail: `Paused for approval: ${summary}`, status: 'pending', source });
+
+        const approved = await waitForUserApproval({
+          id: `bappr_${Date.now().toString(36)}`,
+          action: plan.action,
+          reason,
+          summary,
+          targetUrl: snapshot?.url || cmdParams.url,
+          params: cmdParams,
+          createdAt: new Date().toISOString()
+        });
+
+        activeTask.status = 'running';
+        if (!approved) {
+          activeTask.steps[stepIdx].status = 'rejected';
+          activeTask.steps[stepIdx].detail = `Rejected: ${summary}`;
+          historySummary.push(`Step ${step}: User rejected ${summary}`);
+          activeTask.status = 'stopped';
+          activeTask.finalMessage = `Stopped because you rejected: ${summary}`;
+          activeTask.finishedAt = new Date().toISOString();
+          appendLog({ action: plan.action, detail: `Rejected by user: ${summary}`, status: 'blocked', source });
+          break;
+        }
+        activeTask.steps[stepIdx].status = 'ok';
+        activeTask.steps[stepIdx].detail = `Approved & executing: ${summary}`;
+      }
+
+      const execRes = await sendBrowserCommand(plan.action, cmdParams, 15000, source);
+      const detail =
+        plan.action === 'extract_text'
+          ? `Extracted ${String(execRes?.text || '').length} chars`
+          : JSON.stringify(execRes || {}).slice(0, 180);
+
+      activeTask.steps.push({
+        step,
+        action: plan.action,
+        thought: plan.thought,
+        detail,
+        status: 'ok',
+        timestamp: new Date().toISOString()
+      });
+      historySummary.push(`Step ${step}: ${plan.action}(${JSON.stringify(cmdParams)}) -> ${detail}`);
+      broadcastDashboard();
+    }
+
+    if (activeTask.status === 'running') {
+      activeTask.status = 'completed';
+      activeTask.finalMessage = `Completed ${activeTask.steps.length} browser step(s).`;
+      activeTask.finishedAt = new Date().toISOString();
+    }
+    return activeTask;
+  } catch (err: any) {
+    if (activeTask) {
+      activeTask.status = 'error';
+      activeTask.finalMessage = err?.message || 'Browser task encountered an error.';
+      activeTask.finishedAt = new Date().toISOString();
+    }
+    appendLog({ action: 'task_error', detail: err?.message || 'Task error', status: 'error', source });
+    throw err;
+  } finally {
+    stopTaskRequested = false;
+    broadcastDashboard();
+  }
+}

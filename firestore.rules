@@ -1,0 +1,409 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCreatedVideo(data) {
+      return data.keys().hasAll(['id', 'topic', 'scriptText']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.topic is string && data.topic.size() <= 1000 &&
+        data.scriptText is string && data.scriptText.size() <= 10000 &&
+        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 5000)) &&
+        (!('date' in data) || (data.date is string && data.date.size() <= 100)) &&
+        (!('aspectRatio' in data) || (data.aspectRatio is string && data.aspectRatio.size() <= 50)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128));
+    }
+
+    function isValidVoiceover(data) {
+      return data.keys().hasAll(['id', 'text']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.text is string && data.text.size() <= 10000 &&
+        (!('audioBase64' in data) || (data.audioBase64 is string && data.audioBase64.size() <= 5000000)) &&
+        (!('date' in data) || (data.date is string && data.date.size() <= 100)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid']) &&
+        data.uid is string && data.uid.size() <= 128 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 255)) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 255)) &&
+        (!('apiKey' in data) || (data.apiKey is string && data.apiKey.size() <= 255)) &&
+        (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 1000)) &&
+        (!('plan' in data) || (data.plan is string && data.plan.size() <= 100));
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['id', 'title', 'message']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 500 &&
+        data.message is string && data.message.size() <= 5000 &&
+        (!('tag' in data) || (data.tag is string && data.tag.size() <= 100)) &&
+        (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 100)) &&
+        (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 1000)) &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2000));
+    }
+
+    function isValidVideoTemplate(data) {
+      return data.keys().hasAll(['id', 'title']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 255 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+        (!('niche' in data) || (data.niche is string && data.niche.size() <= 100)) &&
+        (!('aspectRatio' in data) || (data.aspectRatio is string && data.aspectRatio.size() <= 50)) &&
+        (!('targetDuration' in data) || (data.targetDuration is string && data.targetDuration.size() <= 50)) &&
+        (!('captionTemplate' in data) || (data.captionTemplate is string && data.captionTemplate.size() <= 100)) &&
+        (!('sfxEnabled' in data) || (data.sfxEnabled is string && data.sfxEnabled.size() <= 50)) &&
+        (!('bgMusicUrl' in data) || (data.bgMusicUrl is string && data.bgMusicUrl.size() <= 2000)) &&
+        (!('scriptStyle' in data) || (data.scriptStyle is string && data.scriptStyle.size() <= 1000)) &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128));
+    }
+
+    function isValidContentRoadmap(data) {
+      return data.keys().hasAll(['id', 'title']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 255 &&
+        (!('niche' in data) || (data.niche is string && data.niche.size() <= 100)) &&
+        (!('platform' in data) || (data.platform is string && data.platform.size() <= 100)) &&
+        (!('goal' in data) || (data.goal is string && data.goal.size() <= 500)) &&
+        (!('roadmapItemsJson' in data) || (data.roadmapItemsJson is string && data.roadmapItemsJson.size() <= 20000)) &&
+        (!('faithAlignment' in data) || (data.faithAlignment is string && data.faithAlignment.size() <= 2000)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128));
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['id', 'title']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 500 &&
+        (!('topic' in data) || (data.topic is string && data.topic.size() <= 2000)) &&
+        (!('status' in data) || (data.status is string && data.status.size() <= 100)) &&
+        (!('aspectRatio' in data) || (data.aspectRatio is string && data.aspectRatio.size() <= 50)) &&
+        (!('targetDuration' in data) || (data.targetDuration is string && data.targetDuration.size() <= 100)) &&
+        (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 10000)) &&
+        (!('scriptText' in data) || (data.scriptText is string && data.scriptText.size() <= 50000)) &&
+        (!('voiceoverUrl' in data) || (data.voiceoverUrl is string && data.voiceoverUrl.size() <= 500000)) &&
+        (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 10000)) &&
+        (!('chatHistoryJson' in data) || (data.chatHistoryJson is string && data.chatHistoryJson.size() <= 500000)) &&
+        (!('sourcedVideosJson' in data) || (data.sourcedVideosJson is string && data.sourcedVideosJson.size() <= 500000)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128));
+    }
+
+    function isValidMemoryEntry(data) {
+      return data.keys().hasAll(['id', 'category', 'title', 'content']) &&
+        data.keys().hasOnly([
+          'id', 'ownerId', 'category', 'title', 'content',
+          'factsJson', 'tagsJson', 'source', 'importance',
+          'reinforcementCount', 'pinned', 'lastUsedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.category is string && data.category.size() <= 64 &&
+        data.title is string && data.title.size() <= 255 &&
+        data.content is string && data.content.size() <= 10000 &&
+        (!('ownerId' in data) || (data.ownerId is string && data.ownerId.size() <= 128)) &&
+        (!('factsJson' in data) || (data.factsJson is string && data.factsJson.size() <= 20000)) &&
+        (!('tagsJson' in data) || (data.tagsJson is string && data.tagsJson.size() <= 5000)) &&
+        (!('source' in data) || (data.source is string && data.source.size() <= 64)) &&
+        (!('importance' in data) || (data.importance is string && data.importance.size() <= 32)) &&
+        (!('reinforcementCount' in data) || data.reinforcementCount is number) &&
+        (!('pinned' in data) || data.pinned is bool) &&
+        (!('lastUsedAt' in data) || (data.lastUsedAt is string && data.lastUsedAt.size() <= 100)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidCustomAiModel(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'systemInstructions']) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'ownerId', 'name', 'tagline', 'domain', 'persona',
+          'systemInstructions', 'distilledRulesJson', 'knowledgeDocsJson',
+          'trainingExamplesJson', 'baseModel', 'temperature', 'voicePersona',
+          'useGlobalMemory', 'isPublished', 'trainingIterations',
+          'readinessScore', 'invokeCount', 'trainedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.slug is string && data.slug.size() <= 128 &&
+        data.name is string && data.name.size() <= 200 &&
+        data.systemInstructions is string && data.systemInstructions.size() <= 20000 &&
+        (!('ownerId' in data) || (data.ownerId is string && data.ownerId.size() <= 128)) &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 500)) &&
+        (!('domain' in data) || (data.domain is string && data.domain.size() <= 64)) &&
+        (!('persona' in data) || (data.persona is string && data.persona.size() <= 2000)) &&
+        (!('distilledRulesJson' in data) || (data.distilledRulesJson is string && data.distilledRulesJson.size() <= 50000)) &&
+        (!('knowledgeDocsJson' in data) || (data.knowledgeDocsJson is string && data.knowledgeDocsJson.size() <= 200000)) &&
+        (!('trainingExamplesJson' in data) || (data.trainingExamplesJson is string && data.trainingExamplesJson.size() <= 200000)) &&
+        (!('baseModel' in data) || (data.baseModel is string && data.baseModel.size() <= 128)) &&
+        (!('temperature' in data) || (data.temperature is number && data.temperature >= 0 && data.temperature <= 2)) &&
+        (!('voicePersona' in data) || (data.voicePersona is string && data.voicePersona.size() <= 64)) &&
+        (!('useGlobalMemory' in data) || data.useGlobalMemory is bool) &&
+        (!('isPublished' in data) || data.isPublished is bool) &&
+        (!('trainingIterations' in data) || data.trainingIterations is number) &&
+        (!('readinessScore' in data) || (data.readinessScore is number && data.readinessScore >= 0 && data.readinessScore <= 100)) &&
+        (!('invokeCount' in data) || data.invokeCount is number) &&
+        (!('trainedAt' in data) || (data.trainedAt is string && data.trainedAt.size() <= 100)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidCloudRunApp(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'livePath']) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'name', 'description', 'stack', 'livePath',
+          'port', 'status', 'requestCount', 'prompt', 'endpointsJson',
+          'userId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.slug is string && data.slug.size() <= 128 &&
+        data.name is string && data.name.size() <= 200 &&
+        data.livePath is string && data.livePath.size() <= 255 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+        (!('stack' in data) || (data.stack is string && data.stack.size() <= 200)) &&
+        (!('port' in data) || data.port is number) &&
+        (!('status' in data) || (data.status is string && data.status.size() <= 64)) &&
+        (!('requestCount' in data) || data.requestCount is number) &&
+        (!('prompt' in data) || (data.prompt is string && data.prompt.size() <= 5000)) &&
+        (!('endpointsJson' in data) || (data.endpointsJson is string && data.endpointsJson.size() <= 50000)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidMiniApp(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'html']) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'name', 'description', 'category', 'icon',
+          'html', 'summary', 'prompt', 'userId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.slug is string && data.slug.size() <= 128 &&
+        data.name is string && data.name.size() <= 160 &&
+        data.html is string && data.html.size() <= 350000 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 600)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 64)) &&
+        (!('icon' in data) || (data.icon is string && data.icon.size() <= 64)) &&
+        (!('summary' in data) || (data.summary is string && data.summary.size() <= 1000)) &&
+        (!('prompt' in data) || (data.prompt is string && data.prompt.size() <= 4000)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidRegisteredApp(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'provider']) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'name', 'description', 'provider', 'category',
+          'stack', 'livePath', 'liveUrl', 'deploymentId', 'inspectorUrl',
+          'repoUrl', 'status', 'isPublished', 'endpointsJson', 'userId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.slug is string && data.slug.size() <= 128 &&
+        data.name is string && data.name.size() <= 160 &&
+        data.provider is string && data.provider.size() <= 64 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 64)) &&
+        (!('stack' in data) || (data.stack is string && data.stack.size() <= 200)) &&
+        (!('livePath' in data) || (data.livePath is string && data.livePath.size() <= 500)) &&
+        (!('liveUrl' in data) || (data.liveUrl is string && data.liveUrl.size() <= 1000)) &&
+        (!('deploymentId' in data) || (data.deploymentId is string && data.deploymentId.size() <= 255)) &&
+        (!('inspectorUrl' in data) || (data.inspectorUrl is string && data.inspectorUrl.size() <= 1000)) &&
+        (!('repoUrl' in data) || (data.repoUrl is string && data.repoUrl.size() <= 1000)) &&
+        (!('status' in data) || (data.status is string && data.status.size() <= 64)) &&
+        (!('isPublished' in data) || data.isPublished is bool) &&
+        (!('endpointsJson' in data) || (data.endpointsJson is string && data.endpointsJson.size() <= 50000)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidChatSession(data) {
+      return data.keys().hasAll(['id', 'title', 'messagesJson']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'agentId', 'messagesJson', 'userId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 200 &&
+        data.messagesJson is string && data.messagesJson.size() <= 350000 &&
+        (!('agentId' in data) || (data.agentId is string && data.agentId.size() <= 128)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidMcpServer(data) {
+      return data.keys().hasAll(['id', 'name', 'url']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'url', 'description', 'enabled', 'lastStatus',
+          'lastError', 'lastLatencyMs', 'discoveredToolsJson', 'lastCheckedAt',
+          'userId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.name is string && data.name.size() <= 160 &&
+        data.url is string && data.url.size() <= 1000 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 600)) &&
+        (!('enabled' in data) || data.enabled is bool) &&
+        (!('lastStatus' in data) || (data.lastStatus is string && data.lastStatus.size() <= 32)) &&
+        (!('lastError' in data) || (data.lastError is string && data.lastError.size() <= 500)) &&
+        (!('lastLatencyMs' in data) || data.lastLatencyMs is number) &&
+        (!('discoveredToolsJson' in data) || (data.discoveredToolsJson is string && data.discoveredToolsJson.size() <= 100000)) &&
+        (!('lastCheckedAt' in data) || (data.lastCheckedAt is string && data.lastCheckedAt.size() <= 100)) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 100)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    function isValidConversationMemory(data) {
+      return data.keys().hasAll(['id', 'turnsJson']) &&
+        data.keys().hasOnly([
+          'id', 'turnsJson', 'lastChannel', 'lastSessionTitle', 'turnCount', 'userId', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.turnsJson is string && data.turnsJson.size() <= 350000 &&
+        (!('lastChannel' in data) || (data.lastChannel is string && data.lastChannel.size() <= 32)) &&
+        (!('lastSessionTitle' in data) || (data.lastSessionTitle is string && data.lastSessionTitle.size() <= 200)) &&
+        (!('turnCount' in data) || data.turnCount is number) &&
+        (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 100));
+    }
+
+    // Projects collection
+    match /projects/{projectId} {
+      allow read: if true;
+      allow create: if isValidId(projectId) && isValidProject(incoming());
+      allow update: if isValidId(projectId) && isValidProject(incoming());
+      allow delete: if isValidId(projectId);
+    }
+
+    // Videos collection
+    match /videos/{videoId} {
+      allow read: if true;
+      allow create: if isValidId(videoId) && isValidCreatedVideo(incoming());
+      allow update: if isValidId(videoId) && isValidCreatedVideo(incoming());
+      allow delete: if isValidId(videoId);
+    }
+
+    // Voiceovers collection
+    match /voiceovers/{voiceoverId} {
+      allow read: if true;
+      allow create: if isValidId(voiceoverId) && isValidVoiceover(incoming());
+      allow update: if isValidId(voiceoverId) && isValidVoiceover(incoming());
+      allow delete: if isValidId(voiceoverId);
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow read: if true;
+      allow create: if isValidId(userId) && isValidUserProfile(incoming());
+      allow update: if isValidId(userId) && isValidUserProfile(incoming());
+      allow delete: if isValidId(userId);
+    }
+
+    // Announcements collection
+    match /announcements/{announcementId} {
+      allow read: if true;
+      allow create: if isValidId(announcementId) && isValidAnnouncement(incoming());
+      allow update: if isValidId(announcementId) && isValidAnnouncement(incoming());
+      allow delete: if isValidId(announcementId);
+    }
+
+    // Templates collection
+    match /templates/{templateId} {
+      allow read: if true;
+      allow create: if isValidId(templateId) && isValidVideoTemplate(incoming());
+      allow update: if isValidId(templateId) && isValidVideoTemplate(incoming());
+      allow delete: if isValidId(templateId);
+    }
+
+    // Roadmaps collection
+    match /roadmaps/{roadmapId} {
+      allow read: if true;
+      allow create: if isValidId(roadmapId) && isValidContentRoadmap(incoming());
+      allow update: if isValidId(roadmapId) && isValidContentRoadmap(incoming());
+      allow delete: if isValidId(roadmapId);
+    }
+
+    // Structured AI Memories collection
+    match /memories/{memoryId} {
+      allow read: if true;
+      allow create: if isValidId(memoryId) && isValidMemoryEntry(incoming());
+      allow update: if isValidId(memoryId) && isValidMemoryEntry(incoming());
+      allow delete: if isValidId(memoryId);
+    }
+
+    // Custom AI Models collection
+    match /customModels/{modelId} {
+      allow read: if true;
+      allow create: if isValidId(modelId) && isValidCustomAiModel(incoming());
+      allow update: if isValidId(modelId) && isValidCustomAiModel(incoming());
+      allow delete: if isValidId(modelId);
+    }
+
+    // Cloud Run Apps collection
+    match /cloudRunApps/{appId} {
+      allow read: if true;
+      allow create: if isValidId(appId) && isValidCloudRunApp(incoming());
+      allow update: if isValidId(appId) && isValidCloudRunApp(incoming());
+      allow delete: if isValidId(appId);
+    }
+
+    // Mini Apps collection
+    match /miniApps/{appId} {
+      allow read: if true;
+      allow create: if isValidId(appId) && isValidMiniApp(incoming());
+      allow update: if isValidId(appId) && isValidMiniApp(incoming());
+      allow delete: if isValidId(appId);
+    }
+
+    // Unified App Registry collection (Cloud Run + Vercel + Mini Apps + External)
+    match /appRegistry/{appId} {
+      allow read: if true;
+      allow create: if isValidId(appId) && isValidRegisteredApp(incoming());
+      allow update: if isValidId(appId) && isValidRegisteredApp(incoming());
+      allow delete: if isValidId(appId);
+    }
+
+    // AI Chat Sessions collection
+    match /chatSessions/{sessionId} {
+      allow read: if true;
+      allow create: if isValidId(sessionId) && isValidChatSession(incoming());
+      allow update: if isValidId(sessionId) && isValidChatSession(incoming());
+      allow delete: if isValidId(sessionId);
+    }
+
+    // Custom MCP Servers collection (sanitized metadata only, no secrets)
+    match /mcpServers/{serverId} {
+      allow read: if true;
+      allow create: if isValidId(serverId) && isValidMcpServer(incoming());
+      allow update: if isValidId(serverId) && isValidMcpServer(incoming());
+      allow delete: if isValidId(serverId);
+    }
+
+    // Retentive Conversation Memory collection
+    match /conversationMemory/{docId} {
+      allow read: if true;
+      allow create: if isValidId(docId) && isValidConversationMemory(incoming());
+      allow update: if isValidId(docId) && isValidConversationMemory(incoming());
+      allow delete: if isValidId(docId);
+    }
+  }
+}

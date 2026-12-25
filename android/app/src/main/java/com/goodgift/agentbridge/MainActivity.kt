@@ -1,0 +1,185 @@
+package com.goodgift.agentbridge
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.goodgift.agentbridge.bridge.BridgeController
+import com.goodgift.agentbridge.service.BridgeForegroundService
+import com.goodgift.agentbridge.ui.screens.ActivityScreen
+import com.goodgift.agentbridge.ui.screens.DashboardScreen
+import com.goodgift.agentbridge.ui.screens.PairDeviceScreen
+import com.goodgift.agentbridge.ui.screens.PermissionsScreen
+import com.goodgift.agentbridge.ui.screens.SettingsScreen
+import com.goodgift.agentbridge.ui.theme.GgdBridgeTheme
+import com.goodgift.agentbridge.ui.theme.GgdOrange
+import com.goodgift.agentbridge.ui.theme.GgdSurface
+import com.goodgift.agentbridge.ui.theme.GgdTextMuted
+
+private enum class BridgeTab(val label: String, val icon: ImageVector) {
+    DASHBOARD("Home", Icons.Rounded.Dashboard),
+    PAIR("Pair", Icons.Rounded.Link),
+    PERMISSIONS("Access", Icons.Rounded.Security),
+    ACTIVITY("Activity", Icons.Rounded.History),
+    SETTINGS("Settings", Icons.Rounded.Settings)
+}
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        BridgeController.init(this)
+
+        setContent {
+            GgdBridgeTheme {
+                val uiState by BridgeController.uiState.collectAsStateWithLifecycle()
+                var currentTab by remember { mutableStateOf(BridgeTab.DASHBOARD) }
+
+                val notificationLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) {
+                    BridgeController.refreshPermissions()
+                }
+
+                val mediaProjectionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    val data = result.data
+                    if (result.resultCode == Activity.RESULT_OK && data != null) {
+                        BridgeForegroundService.startMediaProjection(this, result.resultCode, data)
+                    }
+                    BridgeController.refreshPermissions()
+                }
+
+                LaunchedEffect(Unit) {
+                    BridgeController.refreshPermissions()
+                }
+
+                Scaffold(
+                    bottomBar = {
+                        NavigationBar(containerColor = GgdSurface) {
+                            BridgeTab.entries.forEach { tab ->
+                                NavigationBarItem(
+                                    selected = currentTab == tab,
+                                    onClick = { currentTab = tab },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = GgdOrange,
+                                        selectedTextColor = GgdOrange,
+                                        unselectedIconColor = GgdTextMuted,
+                                        unselectedTextColor = GgdTextMuted
+                                    )
+                                )
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.padding(innerPadding)) {
+                        when (currentTab) {
+                            BridgeTab.DASHBOARD -> DashboardScreen(
+                                state = uiState,
+                                onConnect = { BridgeController.startBridgeServiceAndConnect() },
+                                onDisconnect = { BridgeController.disconnectBridge() },
+                                onToggleEmergencyStop = {
+                                    BridgeController.setEmergencyStop(!uiState.emergencyStopActive)
+                                },
+                                onNavigateToPair = { currentTab = BridgeTab.PAIR },
+                                onNavigateToPermissions = { currentTab = BridgeTab.PERMISSIONS }
+                            )
+
+                            BridgeTab.PAIR -> PairDeviceScreen(
+                                state = uiState,
+                                onPair = { url, code, label ->
+                                    BridgeController.pairWithCode(url, code, label)
+                                }
+                            )
+
+                            BridgeTab.PERMISSIONS -> PermissionsScreen(
+                                state = uiState,
+                                onOpenAccessibilitySettings = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                onRequestNotifications = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                onOpenBatterySettings = {
+                                    try {
+                                        startActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                        )
+                                    } catch (_: Exception) {
+                                        startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", packageName, null)
+                                            )
+                                        )
+                                    }
+                                },
+                                onRequestScreenCapture = {
+                                    val consentIntent = BridgeController.screenCaptureManager.createConsentIntent()
+                                    mediaProjectionLauncher.launch(consentIntent)
+                                },
+                                onStopScreenCapture = {
+                                    BridgeController.screenCaptureManager.stop()
+                                    BridgeController.updateSettings { it.copy(screenCaptureOptIn = false) }
+                                },
+                                onRefresh = { BridgeController.refreshPermissions() }
+                            )
+
+                            BridgeTab.ACTIVITY -> ActivityScreen(
+                                entries = uiState.activityLog,
+                                onClear = { BridgeController.clearActivityLog() }
+                            )
+
+                            BridgeTab.SETTINGS -> SettingsScreen(
+                                state = uiState,
+                                onUpdateSettings = { BridgeController.updateSettings(it) },
+                                onToggleEmergencyStop = {
+                                    BridgeController.setEmergencyStop(!uiState.emergencyStopActive)
+                                },
+                                onUnpair = { BridgeController.unpairAndReset() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        BridgeController.refreshPermissions()
+    }
+}

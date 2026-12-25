@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GGD Mobile Bridge</string>
+    <string name="accessibility_service_label">GGD AI Agent Bridge</string>
+    <string name="accessibility_service_description">Connects your paired Goodgift Digital autonomous AI agent to inspect screen text, identify UI elements, tap, scroll, enter non-sensitive text, and navigate apps including mobile Chrome only when you explicitly enable and pair this device. Password, banking, and destructive actions are protected.</string>
+    <string name="notification_channel_bridge">Agent Bridge Connection</string>
+    <string name="notification_channel_bridge_desc">Shows when GGD Mobile Bridge is actively connected to your paired AI agent.</string>
+</resources>
