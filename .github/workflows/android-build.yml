@@ -95,6 +95,14 @@ jobs:
             echo "configured=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Require release signing for main-branch builds
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        run: |
+          if [ "${{ steps.check_signing.outputs.configured }}" != "true" ]; then
+            echo "::error::Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD to publish installable Android releases."
+            exit 1
+          fi
+
       - name: Decode release keystore from GitHub Secrets
         if: steps.check_signing.outputs.configured == 'true'
         env:
@@ -109,7 +117,11 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          gradle assembleRelease \
+            -PappVersionCode="${{ github.run_number }}" \
+            -PappVersionName="1.0.${{ github.run_number }}" \
+            --no-daemon --stacktrace
 
       - name: Clean up temporary keystore
         if: always() && steps.check_signing.outputs.configured == 'true'
@@ -123,3 +135,30 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
+
+  publish-android-release:
+    name: Publish versioned Android release
+    needs: build-android
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ggd-mobile-bridge-release-apk
+          path: release-apk
+
+      - name: Prepare APK for GitHub Release
+        run: cp release-apk/*.apk "$GITHUB_WORKSPACE/vixora-android.apk"
+
+      - name: Publish versioned Android release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Vixora Android v1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          make_latest: true
+          files: vixora-android.apk
