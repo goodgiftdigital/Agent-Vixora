@@ -7,6 +7,8 @@ export interface VixoraNavbarProps {
   onOpenAccessibility: () => void;
   onOpenGlobalApi: () => void;
   onOpenExportModal: () => void;
+  onOpenPageLocks?: () => void;
+  lockedCount?: number;
   isLiveActive?: boolean;
   fullBleed?: boolean;
 }
@@ -42,6 +44,8 @@ export const VixoraNavbar: React.FC<VixoraNavbarProps> = ({
   onOpenAccessibility,
   onOpenGlobalApi,
   onOpenExportModal,
+  onOpenPageLocks,
+  lockedCount = 0,
   fullBleed = false,
 }) => {
   const location = useLocation();
@@ -193,6 +197,27 @@ export const VixoraNavbar: React.FC<VixoraNavbarProps> = ({
               <i className="fa-brands fa-android text-xs"></i>
               <span>Download Android App</span>
             </button>
+            {onOpenPageLocks && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMoreMenuOpen(false);
+                  onOpenPageLocks();
+                }}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                  lockedCount > 0
+                    ? themeMode === 'light'
+                      ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
+                    : themeMode === 'light'
+                    ? 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    : 'bg-white/5 border-white/10 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <i className="fa-solid fa-lock text-xs"></i>
+                <span>Page Locks{lockedCount > 0 ? ` (${lockedCount})` : ''}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

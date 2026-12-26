@@ -22,6 +22,7 @@ import { GoodgiftAgencyHub } from './components/GoodgiftAgencyHub';
 import { CustomModelsStudio } from './components/CustomModelsStudio';
 import { BrowserAgentHub } from './components/BrowserAgentHub';
 import { AndroidApkDownloadCard } from './components/AndroidApkDownloadCard';
+import { AdminPageLocksPanel, PageLockGuard, usePageLocks } from './components/PageLockGuard';
 import { 
   DirectorPlan, 
   DirectorStyle,
@@ -493,6 +494,8 @@ const App: React.FC = () => {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
   // Theme & Accessibility States
+  const pageLocks = usePageLocks();
+  const [showPageLocksModal, setShowPageLocksModal] = useState(false);
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
     return (localStorage.getItem('vixora_theme') as 'dark' | 'light') || 'light';
   });
@@ -3281,6 +3284,8 @@ Structure: Full Masterclass / In-depth Documentary Script.
           onOpenAccessibility={() => setShowAccessibilityModal(true)}
           onOpenGlobalApi={() => setShowGlobalApiModal(true)}
           onOpenExportModal={() => setShowNativeExportModal(true)}
+          onOpenPageLocks={() => setShowPageLocksModal(true)}
+          lockedCount={pageLocks.status.locks.length}
           isLiveActive={isLiveActive}
           fullBleed={isRunningActiveMiniApp}
         />
@@ -3342,6 +3347,12 @@ Structure: Full Masterclass / In-depth Documentary Script.
           </div>
         )}
 
+        <PageLockGuard
+          pageKey={activeTab}
+          controller={pageLocks}
+          themeMode={themeMode}
+          onGoHome={() => handleSelectTab('studio')}
+        >
         {activeTab === 'studio' && (
           <div className="animate-rise space-y-4 text-center">
             {!isLiveActive ? (
@@ -5202,6 +5213,9 @@ Structure: Full Masterclass / In-depth Documentary Script.
                </div>
             </div>
 
+            {/* ADMIN PAGE LOCKS PANEL */}
+            <AdminPageLocksPanel controller={pageLocks} themeMode={themeMode} />
+
             {/* GEMINI AI API KEY & ENGINE SETTINGS */}
             <div className={`rounded-2xl p-4 sm:p-5 border space-y-3 shadow-xl ${themeMode === 'light' ? 'bg-white border-slate-200' : 'bg-slate-900 border-white/10'}`}>
                <div className="flex items-center justify-between">
@@ -5579,6 +5593,7 @@ Structure: Full Masterclass / In-depth Documentary Script.
             <BrowserAgentHub themeMode={themeMode} />
           </div>
         )}
+        </PageLockGuard>
       </main>
 
       {/* 2. VIXORA LEARNED SKILL BASE MEMORY MODAL */}
@@ -5976,6 +5991,25 @@ Structure: Full Masterclass / In-depth Documentary Script.
         onClose={() => setShowNativeExportModal(false)}
         themeMode={themeMode}
       />
+
+      {/* ADMIN PAGE LOCKS MODAL (accessible even if current page or Profile is locked) */}
+      {showPageLocksModal && (
+        <div
+          className="fixed inset-0 z-[500] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4 animate-rise"
+          onClick={() => setShowPageLocksModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[88vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <AdminPageLocksPanel
+              controller={pageLocks}
+              themeMode={themeMode}
+              onClose={() => setShowPageLocksModal(false)}
+            />
+          </div>
+        </div>
+      )}
 
       <canvas ref={canvasRef} className="hidden" />
     </div>

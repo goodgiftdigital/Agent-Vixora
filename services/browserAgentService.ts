@@ -495,7 +495,7 @@ export async function planExtensionAutonomousStep(input: {
     systemInstruction,
     image,
     expectJson: true,
-    thinkingLevel: 'low'
+    thinkingLevel: 'medium'
   });
 
   const cleaned = String(routed.text || '')
@@ -1409,24 +1409,131 @@ function humanizeAndroidPackage(pkg: string): string {
   return pkg || 'Android App';
 }
 
-function formatTaggedElementsForPlanner(elements: any[], maxCount = 45): string {
-  return elements
+function extractShortViewId(rawId: unknown): string {
+  const s = String(rawId || '').trim();
+  if (!s) return '';
+  const idPart = s.includes(':id/') ? s.split(':id/').pop() || '' : s.split('/').pop() || '';
+  return cleanMetaString(idPart, 32);
+}
+
+function getScreenZoneLabel(cy: number, right: number, left: number, screenHeight: number, screenWidth: number): string {
+  if (screenHeight <= 0 || cy <= 0) return 'MAIN';
+  const yr = cy / screenHeight;
+  const w = Math.max(0, right - left);
+  if (yr <= 0.13) return 'TOP_BAR';
+  if (yr <= 0.24) return 'HEADER';
+  if (yr >= 0.86) return 'BOTTOM_BAR';
+  if (screenWidth > 0 && yr >= 0.70 && left / screenWidth >= 0.68 && w > 0 && w <= screenWidth * 0.28) {
+    return 'FLOATING_FAB';
+  }
+  return 'MAIN';
+}
+
+function formatElementRole(e: any): string {
+  const cls = String(e.className || '').toLowerCase();
+  if (e.editable || cls.includes('edittext') || cls.includes('autocomplete')) return 'INPUT';
+  if (e.checkable || cls.includes('checkbox') || cls.includes('switch') || cls.includes('radiobutton')) return 'CHECKBOX';
+  if (cls.includes('tab')) return 'TAB';
+  if (e.scrollable || cls.includes('recyclerview') || cls.includes('scrollview') || cls.includes('listview')) {
+    return e.clickable ? 'BUTTON/SCROLL' : 'SCROLLABLE';
+  }
+  if (e.clickable || cls.includes('button') || cls.includes('imagebutton')) return 'BUTTON';
+  return 'TEXT';
+}
+
+function scoreElementPriority(e: any): number {
+  let score = 0;
+  if (e.editable) score += 50;
+  if (e.checkable || typeof e.checked === 'boolean') score += 35;
+  if (e.clickable) score += 30;
+  if (e.selected) score += 10;
+  if (e.enabled === false) score -= 8;
+  if (e.text || e.contentDescription || e.hint) score += 12;
+  if (e.scrollable) score += 6;
+  return score;
+}
+
+function formatTaggedElementsForPlanner(
+  elements: any[],
+  maxCount = 60,
+  screenHeight = 0,
+  screenWidth = 0
+): string {
+  const sorted = [...elements].sort((a, b) => scoreElementPriority(b) - scoreElementPriority(a));
+  return sorted
     .slice(0, maxCount)
     .map((e) => {
       const idx = e.idx ?? e.id ?? '?';
-      const role = e.editable ? 'EDITABLE' : e.clickable ? 'BUTTON' : 'TEXT';
-      const label = cleanMetaString(e.text || e.contentDescription || e.hint || e.className || '', 90) || '';
+      const role = formatElementRole(e);
       const b = e.bounds || {};
       const left = Number(b.left ?? 0);
       const top = Number(b.top ?? 0);
       const right = Number(b.right ?? 0);
       const bottom = Number(b.bottom ?? 0);
-      const cx = right > left ? Math.round((left + right) / 2) : 0;
-      const cy = bottom > top ? Math.round((top + bottom) / 2) : 0;
+      const w = right > left ? Math.round(right - left) : 0;
+      const h = bottom > top ? Math.round(bottom - top) : 0;
+      const cx = typeof e.cx === 'number' && e.cx > 0 ? Math.round(e.cx) : (right > left ? Math.round((left + right) / 2) : 0);
+      const cy = typeof e.cy === 'number' && e.cy > 0 ? Math.round(e.cy) : (bottom > top ? Math.round((top + bottom) / 2) : 0);
+      const zone = getScreenZoneLabel(cy, right, left, screenHeight, screenWidth);
+
+      const primaryLabel = cleanMetaString(e.text || e.contentDescription || e.hint || '', 90);
       const desc = e.contentDescription && e.contentDescription !== e.text ? ` desc="${cleanMetaString(e.contentDescription, 50)}"` : '';
-      return `[#${idx}] ${role} "${label}"${desc} center(${cx},${cy})`;
+      const hint = e.hint && e.hint !== e.text && e.hint !== e.contentDescription ? ` hint="${cleanMetaString(e.hint, 45)}"` : '';
+      const shortId = extractShortViewId(e.viewId || e.resourceId || e.idName);
+      const idTag = shortId ? ` id=${shortId}` : '';
+
+      const states: string[] = [];
+      if (typeof e.checked === 'boolean') states.push(e.checked ? 'checked' : 'unchecked');
+      if (e.selected === true) states.push('selected');
+      if (e.enabled === false) states.push('disabled');
+      const stateTag = states.length ? ` [${states.join(',')}]` : '';
+      const sizeTag = w > 0 && h > 0 ? ` ${w}x${h}` : '';
+
+      return `[#${idx}] ${zone} ${role} "${primaryLabel}"${desc}${hint}${idTag}${stateTag}${sizeTag} center(${cx},${cy})`;
     })
     .join('\n');
+}
+
+function classifyAndroidScreenType(
+  pkg: string,
+  textExcerpt: string,
+  elements: any[],
+  warnings: any = {}
+): { screenType: string; summaryLine: string } {
+  const lowerPkg = String(pkg || '').toLowerCase();
+  const lowerText = String(textExcerpt || '').toLowerCase();
+  const inputCount = elements.filter((e) => e.editable).length;
+  const buttonCount = elements.filter((e) => e.clickable && !e.editable).length;
+  const scrollCount = elements.filter((e) => e.scrollable).length;
+
+  const hasComposer = elements.some((e) => {
+    if (!e.editable) return false;
+    const lbl = `${e.text || ''} ${e.hint || ''} ${e.contentDescription || ''}`.toLowerCase();
+    return /message|type a message|reply|send a message|chat|write/.test(lbl);
+  });
+  const isChatApp = /whatsapp|telegram|messaging|mms|instagram|messenger|signal|discord/.test(lowerPkg);
+
+  let screenType = 'App Screen';
+  if (warnings?.isCaptcha) screenType = 'CAPTCHA / Security Check';
+  else if (warnings?.isLogin) screenType = 'Login / Verification Screen';
+  else if (warnings?.activeModal) screenType = 'Modal Dialog / Prompt';
+  else if (lowerPkg.includes('launcher')) screenType = 'Home Screen';
+  else if (isChatApp && hasComposer) {
+    screenType = lowerPkg.includes('whatsapp') ? 'WhatsApp Messaging Thread' : 'Messaging Thread';
+  } else if (isChatApp) {
+    screenType = lowerPkg.includes('whatsapp') ? 'WhatsApp Chat List / View' : 'Chat List';
+  } else if (lowerPkg.includes('chrome') || lowerPkg.includes('browser') || lowerPkg.includes('firefox')) {
+    screenType = 'Mobile Browser';
+  } else if (inputCount >= 2 || (inputCount >= 1 && /save|submit|sign up|create|register/.test(lowerText))) {
+    screenType = 'Form / Editor';
+  } else if (inputCount >= 1 && /search|results|filter/.test(lowerText)) {
+    screenType = 'Search / Results';
+  }
+
+  return {
+    screenType,
+    summaryLine: `Type: ${screenType} | Elements: ${elements.length} total (${inputCount} inputs, ${buttonCount} buttons, ${scrollCount} scrollable)`
+  };
 }
 
 export async function analyzeAndroidScreenWithVision(
@@ -1444,9 +1551,9 @@ export async function analyzeAndroidScreenWithVision(
   }
   let screenData: any;
   try {
-    screenData = await sendAndroidCommand('tag_screen', { showOverlay: showTags, maxTags: 45 }, 12000, 'android');
+    screenData = await sendAndroidCommand('tag_screen', { showOverlay: showTags, maxTags: 60 }, 12000, 'android');
   } catch {
-    screenData = await sendAndroidCommand('inspect_screen', { maxElements: 80 }, 12000, 'android');
+    screenData = await sendAndroidCommand('inspect_screen', { maxElements: 90 }, 12000, 'android');
   }
 
   let frameDataUrl: string | null = androidMeta?.lastFrameDataUrl || null;
@@ -1461,21 +1568,31 @@ export async function analyzeAndroidScreenWithVision(
   const elements: any[] = Array.isArray(screenData?.elements) ? screenData.elements : [];
   const pkg = String(screenData?.packageName || androidMeta?.lastScreen?.packageName || 'unknown');
   const appName = humanizeAndroidPackage(pkg);
-  const elemLines = formatTaggedElementsForPlanner(elements, 45);
+  const screenHeight = Number(screenData?.screenHeight || 0);
+  const screenWidth = Number(screenData?.screenWidth || 0);
+  const warnings = screenData?.warnings || {};
+  const textExcerpt = String(screenData?.textExcerpt || '');
+  const { screenType, summaryLine } = classifyAndroidScreenType(pkg, textExcerpt, elements, warnings);
+  const elemLines = formatTaggedElementsForPlanner(elements, 60, screenHeight, screenWidth);
+  const warnNotes: string[] = [];
+  if (warnings.activeModal) warnNotes.push('Modal/dialog overlay active');
+  if (warnings.isLogin) warnNotes.push('Login/password/2FA screen detected');
+  if (warnings.isCaptcha) warnNotes.push('CAPTCHA/security check detected');
 
   const textPrompt = `Android Vision Request: ${prompt}
 Active App: ${appName} (${pkg})${screenData?.isChrome ? ' [Mobile Chrome]' : ''}
-Screen Size: ${screenData?.screenWidth || '?'}x${screenData?.screenHeight || '?'}
+Screen Layout: ${summaryLine}${warnNotes.length ? `\nAlerts: ${warnNotes.join('; ')}` : ''}
+Screen Size: ${screenWidth || '?'}x${screenHeight || '?'}
 Visible Text Excerpt:
-${String(screenData?.textExcerpt || '').slice(0, 2600)}
+${textExcerpt.slice(0, 2600)}
 
-Tagged Elements (with cursor center coordinates):
+Tagged Elements (prioritized interactive controls with screen zone, role, id, state, size, and cursor center):
 ${elemLines || '(no accessible elements detected)'}
 
 Respond concisely in plain text with:
-1. What app/screen is open and what it is about (if a chat/WhatsApp thread is open, summarize who it is with and recent messages).
-2. Key visible buttons, contacts, or input fields.
-3. Exact #tag numbers and cursor coordinates (cx,cy) to tap, type into, or click next.`;
+1. Screen understanding: app, detected screen type (${screenType}), active modal/alert if any, and chat/message context (who is at top, recent messages in middle, composer at bottom).
+2. Key interactive controls: match icon-only buttons using desc/id/zone/screenshot, note any checked/selected/disabled states.
+3. Exact #tag numbers and cursor coordinates (cx,cy) to tap, edit, or scroll next (preferring the smallest exact clickable target).`;
 
   const imgParts = parseDataUrlParts(frameDataUrl);
   let summary = '';
@@ -1487,8 +1604,8 @@ Respond concisely in plain text with:
         prompt: textPrompt,
         image: { data: imgParts.data, mimeType: imgParts.mimeType },
         systemInstruction:
-          'You are Vixora Vision for Android. Combine screenshot pixels and the tagged Accessibility tree to deeply understand what is on screen (apps, WhatsApp/chats, buttons, forms, icons) and guide precise visual cursor actions. Never expose or guess passwords/OTPs.',
-        thinkingLevel: 'low'
+          'You are Vixora Vision for Android. Combine screenshot pixels and the enriched Accessibility tree (zones, roles, short resource IDs, states, dimensions) to deeply understand what is on screen (apps, WhatsApp/chats, dialogs, forms, icon buttons) and guide precise visual cursor actions. Never expose or guess passwords/OTPs.',
+        thinkingLevel: 'medium'
       });
       summary = out.text.trim();
       routedLabel = `${out.providerLabel}/${out.model}`;
@@ -1502,8 +1619,8 @@ Respond concisely in plain text with:
     const out = await generateRoutedTextOrJson({
       prompt: textPrompt,
       systemInstruction:
-        'You are Vixora Vision for Android. Analyze the tagged Android Accessibility map deeply (including WhatsApp/chat context) and suggest exact #tag numbers and (cx,cy) coordinates for cursor clicking or editing.',
-      thinkingLevel: 'low'
+        'You are Vixora Vision for Android. Analyze the enriched Android Accessibility map (zones, roles, resource IDs, states, sizes) deeply — including WhatsApp/chat context and modal overlays — and suggest exact #tag numbers and (cx,cy) coordinates for cursor clicking or editing.',
+      thinkingLevel: 'medium'
     });
     summary = out.text.trim() || `Scanned ${elements.length} elements in ${appName}.`;
     routedLabel = `${out.providerLabel}/${out.model}`;
@@ -1813,7 +1930,7 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
 
       let screen: any = {};
       try {
-        screen = await sendAndroidCommand('tag_screen', { showOverlay: true, maxTags: 45 }, 12000, 'android');
+        screen = await sendAndroidCommand('tag_screen', { showOverlay: true, maxTags: 60 }, 12000, 'android');
       } catch (err: any) {
         screen = { packageName: 'unknown', textExcerpt: err?.message || '', elements: [] };
       }
@@ -1877,7 +1994,11 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
 
       const elements: any[] = Array.isArray(screen?.elements) ? screen.elements : [];
       const appName = humanizeAndroidPackage(beforePkg);
-      const elemBlock = formatTaggedElementsForPlanner(elements, 45);
+      const screenHeight = Number(screen?.screenHeight || 0);
+      const screenWidth = Number(screen?.screenWidth || 0);
+      const textExcerpt = String(screen?.textExcerpt || '');
+      const { screenType, summaryLine } = classifyAndroidScreenType(beforePkg, textExcerpt, elements, warnings);
+      const elemBlock = formatTaggedElementsForPlanner(elements, 60, screenHeight, screenWidth);
       const repeatedWarning =
         recentActionKeys.length >= 2 &&
         recentActionKeys[recentActionKeys.length - 1] === recentActionKeys[recentActionKeys.length - 2]
@@ -1890,31 +2011,38 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
       const prompt = `Autonomous Android Task Goal: ${task.goal}
 Step ${step} of ${task.maxSteps}.
 Active App: ${appName} (${beforePkg})${screen?.isChrome ? ' [Chrome]' : ''}${warnings.activeModal ? ' [Modal/Dialog Open]' : ''}
-Screen Size: ${screen?.screenWidth || '?'}x${screen?.screenHeight || '?'}
+Screen Layout: ${summaryLine}
+Screen Size: ${screenWidth || '?'}x${screenHeight || '?'}
 Visible Text (read carefully for chat/WhatsApp context):
-${String(screen?.textExcerpt || '').slice(0, 2600)}
+${textExcerpt.slice(0, 2600)}
 
-Tagged UI Elements (use #tag number OR cursor center(cx,cy)):
-${elemBlock || '(none detected — try vision_analyze, wait, open_app, scroll, or tap_coordinates)'}
+Tagged UI Elements (prioritized interactive controls with screen zone, role, id, state, size, and center(cx,cy)):
+${elemBlock || '(none detected — try wait, open_app, scroll, or tap_coordinates)'}
 
 Steps Done So Far:
 ${historySummary.slice(-12).join('\n') || '(none)'}${repeatedWarning}${negativeConstraintNote}
 
 Choose the SINGLE best next autonomous action as JSON.
+SCREEN UNDERSTANDING & PRECISION TARGETING:
+- Detected Screen Type: ${screenType}. First check if a modal/popup/permission dialog is blocking the screen and dismiss or handle it before touching elements behind it.
+- Match icon-only controls accurately using desc, short id (e.g. send, search, fab, back, close), screen zone (TOP_BAR / HEADER / MAIN / BOTTOM_BAR / FLOATING_FAB), and screenshot pixels.
+- Read chat threads directionally: TOP_BAR = contact/group name, MAIN = recent message history, BOTTOM_BAR = message composer input + send/mic button. Never type a message into a TOP_BAR search box!
+- Choose the SMALLEST exact clickable target (avoid huge full-width container wrappers when a specific button/row exists).
+- Respect element states: avoid [disabled] buttons until prerequisites are filled, and don't re-click [selected] tabs or [checked] boxes unnecessarily.
+
 INTELLIGENT EXECUTION RULES:
 - Execute the user's agreed instruction end-to-end AUTOMATICALLY without unnecessary questions.
-- Understand what is on screen (e.g., home screen, WhatsApp chat list, open conversation, search bar, Chrome page, dialog).
 - For WhatsApp / Telegram / Instagram / Messages chats:
   1. Use open_app ("com.whatsapp" / "org.telegram.messenger" / etc.) if not already open.
   2. Tap the Search icon or contact row matching the requested person.
   3. Read visible messages carefully to understand context before replying.
-  4. Use edit_field (mode="replace") on the message input box ("Message" / "Type a message").
+  4. Use edit_field (mode="replace") on the BOTTOM_BAR message input box ("Message" / "Type a message").
   5. Only tap Send if the user did NOT say "don't send" / "draft only".
 - Use cursor_move to visibly point/highlight before inspecting or when explaining what you see.
 - Use tap_coordinates(x,y) when an icon/button lacks text or tag tap fails.
 - Set "requiresConfirmation": true BEFORE executing any irreversible/sensitive action (sending money, checkout, deleting data, publishing/posting publicly, changing account settings, or sending when ambiguous).
 - Use wait if an app/chat/page is still loading.
-- Use "done" ONLY once the goal is truly verified as complete on screen.
+- Use "done" ONLY once the actual goal state is visibly verified on the latest screen (text typed, contact matched, message sent or draft safely prepared).
 - Use "ask_user" ONLY if a recipient/message is genuinely ambiguous or if login, password, OTP, PIN, or banking/payment confirmation is required.`;
 
       const imgParts = parseDataUrlParts(frameDataUrl);
@@ -1970,10 +2098,10 @@ INTELLIGENT EXECUTION RULES:
         prompt,
         image: imgParts ? { data: imgParts.data, mimeType: imgParts.mimeType } : null,
         systemInstruction:
-          'You are Vixora Autonomous Android Agent. You visually understand phone screens, reason about context (including WhatsApp and social chats), aim the visual orange cursor precisely, type, scroll, and click to complete the user’s agreed task automatically. Never enter passwords, OTPs, PINs, or perform banking/payment transfers. Always respect negative constraints like "don\'t send" or "draft only". Output strictly valid JSON matching the schema.',
+          'You are Vixora Autonomous Android Agent. Combine screenshot pixels and the enriched Accessibility tree (screen zone, semantic role, short resource ID, state flags, dimensions) to deeply understand phone screens, reason about context (WhatsApp/social chats, dialogs, forms, icon buttons), pick the smallest exact clickable target, aim the visual orange cursor precisely, type, scroll, and verify every step. Never enter passwords, OTPs, PINs, or perform banking/payment transfers. Always respect negative constraints like "don\'t send" or "draft only". Output strictly valid JSON matching the schema.',
         jsonSchema: plannerSchema,
         expectJson: true,
-        thinkingLevel: 'low'
+        thinkingLevel: 'medium'
       });
 
       const plan = JSON.parse(routed.text.trim());

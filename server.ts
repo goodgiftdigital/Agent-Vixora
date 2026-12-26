@@ -105,6 +105,16 @@ import {
   getGeminiApiKeyPool
 } from './services/aiRouterService';
 import {
+  getPublicLockStatus,
+  lockPage,
+  loginAdmin,
+  removePageLock,
+  setupInitialAdminPassword,
+  unlockPage,
+  verifyAdminBearerToken,
+  verifyPageUnlockToken
+} from './services/pageLockService';
+import {
   getBrowserAgentStatus,
   getAndroidBridgeStatus,
   ANDROID_ALLOWED_COMMANDS,
@@ -2535,6 +2545,71 @@ Return JSON in this EXACT schema:
     } catch (err: any) {
       res.status(400).json({ ok: false, error: err?.message || 'Failed switching browser engine.' });
     }
+  });
+
+  // ==========================================================================
+  // SERVER-SIDE ADMIN PAGE LOCKS (scrypt-hashed, never exposed to frontend)
+  // ==========================================================================
+  const getLockClientIp = (req: express.Request): string => {
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    return fwd || req.ip || 'unknown';
+  };
+
+  app.get('/api/page-locks/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = String(req.headers.authorization || '').trim();
+    const isAdminAuthenticated = authHeader ? verifyAdminBearerToken(authHeader) : false;
+    res.json({ ok: true, isAdminAuthenticated, ...getPublicLockStatus() });
+  });
+
+  app.post('/api/page-locks/setup-admin', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const out = setupInitialAdminPassword(req.body?.password, getLockClientIp(req));
+    res.status(out.status).json(out.body);
+  });
+
+  app.post('/api/page-locks/admin-login', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const out = loginAdmin(req.body?.password, getLockClientIp(req));
+    res.status(out.status).json(out.body);
+  });
+
+  app.post('/api/page-locks/lock', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const out = lockPage({
+      pageKeyRaw: req.body?.pageKey,
+      passwordRaw: req.body?.password,
+      currentPasswordRaw: req.body?.currentPassword,
+      authHeader: String(req.headers.authorization || '').trim(),
+      clientIp: getLockClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  });
+
+  app.post('/api/page-locks/unlock', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const out = unlockPage({
+      pageKeyRaw: req.body?.pageKey,
+      passwordRaw: req.body?.password,
+      clientIp: getLockClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  });
+
+  app.post('/api/page-locks/remove', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const out = removePageLock({
+      pageKeyRaw: req.body?.pageKey,
+      passwordRaw: req.body?.password,
+      clientIp: getLockClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  });
+
+  app.post('/api/page-locks/check-token', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const valid = verifyPageUnlockToken(req.body?.pageKey, req.body?.token);
+    res.json({ ok: true, valid });
   });
 
   // ==========================================================================

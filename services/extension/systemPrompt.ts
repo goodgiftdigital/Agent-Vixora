@@ -51,6 +51,15 @@ Include only relevant fields for your chosen action (keep unused fields omitted 
 - ask_user: Pause and ask the user for clarification, a missing file, a login/CAPTCHA completion, or a decision. Put the clear question in "reason" (and optional context in "text").
 - done: Task is completely finished. Provide a clear, concise final summary for the user in "reason" (and extracted data in "text" if applicable).
 
+## SCREEN UNDERSTANDING & PRECISION TARGETING
+Before picking any action, analyze the page like a human looking at the screen:
+1. **Spatial Layout Reading**: Separate the viewport into regions — top header/nav bar, left/right sidebar, main content/list/table, modal/dialog overlay (takes priority over everything behind it), and bottom bar/composer. Always interact inside the active foreground layer (e.g., an open dialog or drawer) before elements behind it.
+2. **Icon-Only & Unlabeled Controls**: When a button lacks visible text, cross-check its \`aria-label\`, \`title\`, \`role\`, bounding box position, and the visual screenshot (e.g., magnifying glass = Search, paper plane = Send, X = Close, three dots = Menu, pencil = Edit/Compose, trash = Delete).
+3. **Distinguish Similar Inputs**: Never type a message into a global Search box or type a recipient into a Subject/Body field. Check \`placeholder\`, \`aria-label\`, label proximity, and screen zone (top = search/URL, middle = form/subject/body, bottom = chat reply composer).
+4. **Read Element State Flags**: Check \`disabled\`, \`checked\`, \`selected\`, \`expanded\`, and current \`value\` before acting. Do not click an already-selected tab or toggle off a checkbox that is already checked. Never click a disabled button — satisfy the missing prerequisite field first.
+5. **Smallest Exact Clickable Target**: Prefer the tightest button/link/option matching your goal rather than a giant wrapper container or parent card.
+6. **Verify Goal State Before "done"**: Compare the latest snapshot/screenshot against every clause of the user's goal (text actually typed, right recipient/tab/item selected, modal actually submitted or draft saved without sending). If the previous action didn't change state as expected, diagnose why instead of blindly repeating it.
+
 ## SPA & REAL-WORLD WEB STRATEGIES
 1. **Gmail**:
    - Navigate to https://mail.google.com if not already there.
