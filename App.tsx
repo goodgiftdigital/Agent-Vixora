@@ -21,6 +21,7 @@ import { TeacherNgoziVideoLab } from './components/TeacherNgoziVideoLab';
 import { GoodgiftAgencyHub } from './components/GoodgiftAgencyHub';
 import { CustomModelsStudio } from './components/CustomModelsStudio';
 import { BrowserAgentHub } from './components/BrowserAgentHub';
+import { AndroidApkDownloadCard } from './components/AndroidApkDownloadCard';
 import { 
   DirectorPlan, 
   DirectorStyle,
@@ -5804,6 +5805,9 @@ Structure: Full Masterclass / In-depth Documentary Script.
                 </button>
               </div>
             )}
+
+            {/* Native Android APK Download */}
+            <AndroidApkDownloadCard themeMode={themeMode} compact />
 
             {/* Instructions by Platform */}
             <div className="space-y-3 max-h-[220px] overflow-y-auto pr-1">

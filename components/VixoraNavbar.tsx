@@ -182,6 +182,21 @@ export const VixoraNavbar: React.FC<VixoraNavbarProps> = ({
               type="button"
               onClick={() => {
                 setIsMoreMenuOpen(false);
+                navigate('/browser');
+              }}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                themeMode === 'light'
+                  ? 'bg-orange-50 border-orange-200 text-orange-700 hover:bg-orange-100'
+                  : 'bg-[#E67E22]/15 border-[#E67E22]/35 text-[#E67E22] hover:bg-[#E67E22]/25'
+              }`}
+            >
+              <i className="fa-brands fa-android text-xs"></i>
+              <span>Download Android App</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsMoreMenuOpen(false);
                 onOpenExportModal();
               }}
               className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${

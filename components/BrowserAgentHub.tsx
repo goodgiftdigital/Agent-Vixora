@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import { AndroidApkDownloadCard } from './AndroidApkDownloadCard';
 import {
   ArrowDown,
   ArrowUp,
@@ -1642,6 +1643,8 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
             )}
           </div>
         </div>
+
+        <AndroidApkDownloadCard themeMode={themeMode} />
 
         {status.pairingCode && (
           <div className={`p-3.5 rounded-xl border border-[#E67E22]/35 bg-[#E67E22]/10 flex flex-col sm:flex-row items-center gap-4`}>
