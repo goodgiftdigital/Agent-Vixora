@@ -12,9 +12,9 @@ Native Kotlin + Jetpack Compose + Material 3 companion app (`minSdk 26` / Androi
 - Zero backend API keys or secrets are embedded in the APK.
 
 ## Build via GitHub Actions
-Push changes under `android/` or trigger **Android Mobile Bridge Build** manually (`workflow_dispatch`) in GitHub Actions to run unit tests and download `ggd-mobile-bridge-debug-apk`.
+Push changes under `android/` or trigger **Android Mobile Bridge Build** manually (`workflow_dispatch`) in GitHub Actions to run unit tests and download `ggd-mobile-bridge-debug-apk`. Successful builds on `main` (or `master`) also publish a signed, versioned GitHub Release with the APK attached as `vixora-android.apk`; the latest version is available at `https://github.com/goodgiftdigital/Agent-Vixora/releases/latest/download/vixora-android.apk` and from the Android Mobile Bridge panel in the web app.
 
-To enable signed release APK builds, configure these GitHub repository Secrets (never commit keystores):
+Main-branch release publishing requires these GitHub repository Secrets (never commit keystores):
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`

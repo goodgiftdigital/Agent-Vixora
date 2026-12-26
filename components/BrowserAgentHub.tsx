@@ -1609,6 +1609,15 @@ export const BrowserAgentHub: React.FC<BrowserAgentHubProps> = ({ themeMode }) =
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="https://github.com/goodgiftdigital/Agent-Vixora/releases/latest/download/vixora-android.apk"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E67E22]/40 text-[#E67E22] hover:bg-[#E67E22]/10 text-xs font-bold"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download latest APK
+            </a>
             <button
               type="button"
               onClick={() => handleGeneratePairingCode()}

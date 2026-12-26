@@ -18,6 +18,8 @@ val envKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
 val envKeystorePass: String? = System.getenv("ANDROID_KEYSTORE_PASSWORD")
 val envKeyAlias: String? = System.getenv("ANDROID_KEY_ALIAS")
 val envKeyPass: String? = System.getenv("ANDROID_KEY_PASSWORD")
+val appVersionCode = providers.gradleProperty("appVersionCode").orNull?.toIntOrNull() ?: 1
+val appVersionName = providers.gradleProperty("appVersionName").orNull ?: "1.0.0"
 
 val releaseStoreFile: File? = when {
     !envKeystorePath.isNullOrBlank() -> file(envKeystorePath)
@@ -38,8 +40,8 @@ android {
         applicationId = "com.goodgift.agentbridge"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_AGENT_URL", "\"https://agentvixora.ai.studio\"")
