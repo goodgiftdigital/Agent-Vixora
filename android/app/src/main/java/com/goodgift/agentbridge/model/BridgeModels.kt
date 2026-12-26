@@ -82,7 +82,7 @@ data class AndroidTaskItem(
     val scheduledFor: String? = null,
     val error: String? = null,
     val steps: List<AndroidTaskStep> = emptyList(),
-    val maxSteps: Int = 8
+    val maxSteps: Int = 16
 )
 
 data class AndroidChatMessage(

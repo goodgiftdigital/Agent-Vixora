@@ -17,27 +17,52 @@ data class SerializedNode(
     val scrollable: Boolean,
     val enabled: Boolean,
     val sensitive: Boolean,
-    val bounds: Map<String, Int>
+    val bounds: Map<String, Int>,
+    val checked: Boolean? = null,
+    val selected: Boolean = false,
+    val cx: Int = 0,
+    val cy: Int = 0
 ) {
-    fun toMap(): Map<String, Any?> = mapOf(
-        "idx" to id,
-        "className" to className,
-        "text" to text,
-        "contentDescription" to contentDescription,
-        "viewId" to viewId,
-        "hint" to hint,
-        "clickable" to clickable,
-        "editable" to editable,
-        "scrollable" to scrollable,
-        "enabled" to enabled,
-        "sensitive" to sensitive,
-        "bounds" to bounds
-    )
+    fun toMap(): Map<String, Any?> = buildMap {
+        put("idx", id)
+        put("className", className)
+        put("text", text)
+        put("contentDescription", contentDescription)
+        put("viewId", viewId)
+        put("hint", hint)
+        put("clickable", clickable)
+        put("editable", editable)
+        put("scrollable", scrollable)
+        put("enabled", enabled)
+        put("sensitive", sensitive)
+        put("bounds", bounds)
+        if (checked != null) put("checked", checked)
+        if (selected) put("selected", selected)
+        put("cx", cx)
+        put("cy", cy)
+    }
 }
+
+data class ScreenMetaInfo(
+    val warnings: Map<String, Boolean>,
+    val textHash: String
+)
 
 object AccessibilityNodeSerializer {
 
     private const val MAX_DEPTH = 16
+    private val LOGIN_REGEX = Regex(
+        """\b(sign\s*in|log\s*in|enter\s+your\s+password|forgot\s+password|two[-\s]?factor|2fa|verification\s+code|one[-\s]?time\s+pass|enter\s+otp)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CAPTCHA_REGEX = Regex(
+        """\b(captcha|i'?m\s+not\s+a\s+robot|verify\s+you\s+are\s+human|security\s+check|recaptcha|hcaptcha)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MODAL_TEXT_REGEX = Regex(
+        """\b(are\s+you\s+sure|allow\s+.+\s+to\s+access|confirm\s+action)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun serializeTree(
         root: AccessibilityNodeInfo?,
@@ -76,6 +101,7 @@ object AccessibilityNodeSerializer {
                 node.isClickable ||
                 node.isEditable ||
                 node.isScrollable ||
+                node.isCheckable ||
                 viewId.isNotEmpty()
 
             if (includeNode) {
@@ -99,7 +125,11 @@ object AccessibilityNodeSerializer {
                                 "top" to rect.top,
                                 "right" to rect.right,
                                 "bottom" to rect.bottom
-                            )
+                            ),
+                            checked = if (node.isCheckable) node.isChecked else null,
+                            selected = node.isSelected,
+                            cx = (rect.left + rect.right) / 2,
+                            cy = (rect.top + rect.bottom) / 2
                         )
                     )
                 }
@@ -119,6 +149,40 @@ object AccessibilityNodeSerializer {
 
         visit(root, 0)
         return nodes to textParts.joinToString("\n").take(maxTextChars)
+    }
+
+    fun computeScreenMeta(
+        nodes: List<SerializedNode>,
+        textExcerpt: String,
+        pkg: String
+    ): ScreenMetaInfo {
+        val hasPasswordInput = nodes.any { it.editable && it.sensitive }
+        val nonSensitiveSample = textExcerpt.take(1800)
+        val hasLoginCopy = LOGIN_REGEX.containsMatchIn(nonSensitiveSample)
+        val isLogin = hasPasswordInput || hasLoginCopy
+        val isCaptcha = CAPTCHA_REGEX.containsMatchIn(nonSensitiveSample)
+        val activeModal = nodes.any {
+            it.className.contains("Dialog", ignoreCase = true) ||
+                it.className.contains("BottomSheet", ignoreCase = true)
+        } || MODAL_TEXT_REGEX.containsMatchIn(nonSensitiveSample)
+
+        val fingerprintInput = "$pkg|${nodes.size}|${textExcerpt.take(1200)}"
+        var hash = 0x811c9dc5u
+        for (ch in fingerprintInput) {
+            hash = hash xor ch.code.toUInt()
+            hash *= 0x01000193u
+        }
+        val textHash = hash.toString(16).padStart(8, '0')
+
+        return ScreenMetaInfo(
+            warnings = mapOf(
+                "hasPasswordInput" to hasPasswordInput,
+                "isLogin" to isLogin,
+                "isCaptcha" to isCaptcha,
+                "activeModal" to activeModal
+            ),
+            textHash = textHash
+        )
     }
 
     fun findNode(

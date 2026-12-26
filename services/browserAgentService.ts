@@ -1601,7 +1601,7 @@ export function createAndroidTask(
       : 'Running in real time...',
     scheduledFor: scheduledIso,
     error: null,
-    maxSteps: Math.max(1, Math.min(20, Number(options.maxSteps) || 12)),
+    maxSteps: Math.max(1, Math.min(30, Number(options.maxSteps) || 16)),
     steps: []
   };
   state.androidTasks = [task, ...(state.androidTasks || [])].slice(0, 40);
@@ -1675,6 +1675,89 @@ export function controlAndroidTask(
   return task;
 }
 
+const ANDROID_SENSITIVE_ACTION_REGEX =
+  /\b(pay|payment|transfer|wire|withdraw|checkout|place order|confirm order|buy now|purchase|delete account|remove account|erase all|factory reset|uninstall|deactivate|revoke|publish|post now|send money|approve transfer|confirm payment|change password)\b/i;
+
+const ANDROID_NEGATIVE_CONSTRAINT_REGEX =
+  /\b(don'?t|do not|never|without)\s+(send|submit|post|publish|delete|buy|pay|checkout)\b|\bdraft\s+only\b/i;
+
+const ANDROID_SEND_LABEL_REGEX = /\b(send|submit|post|publish)\b/i;
+
+const ANDROID_MUTATING_ACTIONS = new Set([
+  'tap',
+  'tap_coordinates',
+  'edit_field',
+  'input_text',
+  'scroll',
+  'swipe',
+  'press_back',
+  'press_home',
+  'open_recents',
+  'open_app',
+  'open_url',
+  'chrome_navigate',
+  'chrome_click',
+  'chrome_input',
+  'chrome_scroll'
+]);
+
+function extractElementLabel(el: any): string {
+  if (!el) return '';
+  return [el.text, el.contentDescription, el.hint]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 120);
+}
+
+function getElementCenter(el: any): { x: number; y: number } | null {
+  if (!el) return null;
+  if (typeof el.cx === 'number' && typeof el.cy === 'number' && (el.cx > 0 || el.cy > 0)) {
+    return { x: Math.round(el.cx), y: Math.round(el.cy) };
+  }
+  const b = el.bounds;
+  if (b && typeof b.left === 'number' && typeof b.right === 'number' && typeof b.top === 'number' && typeof b.bottom === 'number') {
+    return { x: Math.round((b.left + b.right) / 2), y: Math.round((b.top + b.bottom) / 2) };
+  }
+  return null;
+}
+
+function simpleScreenFingerprint(screen: any): string {
+  if (typeof screen?.textHash === 'string' && screen.textHash.trim()) {
+    return screen.textHash.trim();
+  }
+  const excerpt = String(screen?.textExcerpt || '').slice(0, 1200);
+  const pkg = String(screen?.packageName || 'unknown');
+  const count = Array.isArray(screen?.elements) ? screen.elements.length : 0;
+  let hash = 0x811c9dc5;
+  const input = `${pkg}|${count}|${excerpt}`;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+async function moveAndroidCursorSafe(
+  x: number,
+  y: number,
+  label: string,
+  cursorState: string,
+  ripple = false
+): Promise<void> {
+  if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) return;
+  try {
+    await sendAndroidCommand('cursor_move', { x, y, label: label.slice(0, 28), state: cursorState, ripple }, 4500, 'android');
+  } catch {}
+}
+
+async function hideAndroidCursorSafe(): Promise<void> {
+  if (!androidSocket || androidSocket.readyState !== WebSocket.OPEN) return;
+  try {
+    await sendAndroidCommand('cursor_hide', {}, 3500, 'android');
+  } catch {}
+}
+
 async function runAndroidTaskLoop(taskId: string): Promise<void> {
   const task = (state.androidTasks || []).find((t) => t.id === taskId);
   if (!task) return;
@@ -1698,6 +1781,9 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
 
   const historySummary: string[] = task.steps.map((s) => `${s.index}. ${s.action}: ${s.summary}`);
   const recentActionKeys: string[] = [];
+  const approvedWarningHashes = new Set<string>();
+  const hasNegativeConstraint = ANDROID_NEGATIVE_CONSTRAINT_REGEX.test(task.goal);
+  let lastCursorAnchor = { x: 540, y: 240 };
 
   try {
     for (let step = task.steps.length + 1; step <= task.maxSteps; step++) {
@@ -1722,11 +1808,63 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
         break;
       }
 
+      // Show thinking status indicator in cursor pill while observing
+      await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Observing…', 'thinking', false);
+
       let screen: any = {};
       try {
         screen = await sendAndroidCommand('tag_screen', { showOverlay: true, maxTags: 45 }, 12000, 'android');
       } catch (err: any) {
         screen = { packageName: 'unknown', textExcerpt: err?.message || '', elements: [] };
+      }
+
+      if (typeof screen?.screenWidth === 'number' && typeof screen?.screenHeight === 'number') {
+        lastCursorAnchor = {
+          x: Math.round(screen.screenWidth * 0.5),
+          y: Math.round(screen.screenHeight * 0.14)
+        };
+      }
+
+      const beforePkg = String(screen?.packageName || 'unknown');
+      const beforeHash = simpleScreenFingerprint(screen);
+      const warnings = screen?.warnings || {};
+
+      // Auto-pause when login / 2FA / CAPTCHA screen is detected (unless already acknowledged for this screen)
+      if ((warnings.isCaptcha || warnings.isLogin) && !approvedWarningHashes.has(`${beforePkg}:${beforeHash}`)) {
+        const warnKind = warnings.isCaptcha ? 'CAPTCHA / security check' : 'login / password / 2FA screen';
+        const question = `I detected a ${warnKind} in ${humanizeAndroidPackage(beforePkg)}. Please complete it directly on your phone, then approve to continue.`;
+        task.status = 'awaiting_verification';
+        task.lastSummary = `Paused: ${warnKind} detected`;
+        task.updatedAt = new Date().toISOString();
+        task.steps.push({
+          index: step,
+          action: 'ask_user',
+          summary: `Auto-paused for ${warnKind}`,
+          status: 'ok',
+          timestamp: new Date().toISOString()
+        });
+        syncAndroidTasks();
+        await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Waiting for you…', 'paused', false);
+
+        const verification = await requestAndroidVerification({
+          taskId: task.id,
+          question,
+          context: `Task: ${task.goal} (Step ${step}/${task.maxSteps})`,
+          options: ['Done, Continue', 'Skip Screen', 'Stop Task'],
+          source: 'task'
+        });
+        if (stoppedAndroidTaskIds.has(taskId) || (!verification.approved && /stop|cancel/i.test(verification.reply))) {
+          task.status = 'stopped';
+          task.lastSummary = 'Stopped by user verification.';
+          break;
+        }
+        approvedWarningHashes.add(`${beforePkg}:${beforeHash}`);
+        task.status = 'running';
+        task.lastSummary = `Resumed after ${warnKind}.`;
+        task.updatedAt = new Date().toISOString();
+        historySummary.push(`Auto-pause (${warnKind}) resolved by user: "${verification.reply}"`);
+        syncAndroidTasks();
+        continue;
       }
 
       let frameDataUrl: string | null = null;
@@ -1738,18 +1876,20 @@ async function runAndroidTaskLoop(taskId: string): Promise<void> {
       }
 
       const elements: any[] = Array.isArray(screen?.elements) ? screen.elements : [];
-      const pkg = String(screen?.packageName || 'unknown');
-      const appName = humanizeAndroidPackage(pkg);
+      const appName = humanizeAndroidPackage(beforePkg);
       const elemBlock = formatTaggedElementsForPlanner(elements, 45);
       const repeatedWarning =
         recentActionKeys.length >= 2 &&
         recentActionKeys[recentActionKeys.length - 1] === recentActionKeys[recentActionKeys.length - 2]
           ? '\nWARNING: Your last 2 actions were identical and did not advance the screen! Try a different #tag, tap_coordinates(x,y), scroll, press_back, or ask_user.'
           : '';
+      const negativeConstraintNote = hasNegativeConstraint
+        ? '\nSTRICT USER CONSTRAINT: The user asked NOT to send/submit/post/publish/delete/pay/buy! Prepare/draft only and call "done" before clicking Send/Submit/Post/Pay.'
+        : '';
 
       const prompt = `Autonomous Android Task Goal: ${task.goal}
 Step ${step} of ${task.maxSteps}.
-Active App: ${appName} (${pkg})${screen?.isChrome ? ' [Chrome]' : ''}
+Active App: ${appName} (${beforePkg})${screen?.isChrome ? ' [Chrome]' : ''}${warnings.activeModal ? ' [Modal/Dialog Open]' : ''}
 Screen Size: ${screen?.screenWidth || '?'}x${screen?.screenHeight || '?'}
 Visible Text (read carefully for chat/WhatsApp context):
 ${String(screen?.textExcerpt || '').slice(0, 2600)}
@@ -1758,7 +1898,7 @@ Tagged UI Elements (use #tag number OR cursor center(cx,cy)):
 ${elemBlock || '(none detected — try vision_analyze, wait, open_app, scroll, or tap_coordinates)'}
 
 Steps Done So Far:
-${historySummary.slice(-12).join('\n') || '(none)'}${repeatedWarning}
+${historySummary.slice(-12).join('\n') || '(none)'}${repeatedWarning}${negativeConstraintNote}
 
 Choose the SINGLE best next autonomous action as JSON.
 INTELLIGENT EXECUTION RULES:
@@ -1769,9 +1909,10 @@ INTELLIGENT EXECUTION RULES:
   2. Tap the Search icon or contact row matching the requested person.
   3. Read visible messages carefully to understand context before replying.
   4. Use edit_field (mode="replace") on the message input box ("Message" / "Type a message").
-  5. Tap the Send button (by #tag or desc="Send" or exact center(cx,cy) with tap_coordinates).
+  5. Only tap Send if the user did NOT say "don't send" / "draft only".
 - Use cursor_move to visibly point/highlight before inspecting or when explaining what you see.
 - Use tap_coordinates(x,y) when an icon/button lacks text or tag tap fails.
+- Set "requiresConfirmation": true BEFORE executing any irreversible/sensitive action (sending money, checkout, deleting data, publishing/posting publicly, changing account settings, or sending when ambiguous).
 - Use wait if an app/chat/page is still loading.
 - Use "done" ONLY once the goal is truly verified as complete on screen.
 - Use "ask_user" ONLY if a recipient/message is genuinely ambiguous or if login, password, OTP, PIN, or banking/payment confirmation is required.`;
@@ -1819,7 +1960,8 @@ INTELLIGENT EXECUTION RULES:
           direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
           packageName: { type: 'string' },
           url: { type: 'string' },
-          summary: { type: 'string' }
+          summary: { type: 'string' },
+          requiresConfirmation: { type: 'boolean' }
         },
         required: ['thought', 'action']
       };
@@ -1828,7 +1970,7 @@ INTELLIGENT EXECUTION RULES:
         prompt,
         image: imgParts ? { data: imgParts.data, mimeType: imgParts.mimeType } : null,
         systemInstruction:
-          'You are Vixora Autonomous Android Agent. You visually understand phone screens, reason about context (including WhatsApp and social chats), aim the visual orange cursor precisely, type, scroll, and click to complete the user’s agreed task automatically. Never enter passwords, OTPs, PINs, or perform banking/payment transfers. Output strictly valid JSON matching the schema.',
+          'You are Vixora Autonomous Android Agent. You visually understand phone screens, reason about context (including WhatsApp and social chats), aim the visual orange cursor precisely, type, scroll, and click to complete the user’s agreed task automatically. Never enter passwords, OTPs, PINs, or perform banking/payment transfers. Always respect negative constraints like "don\'t send" or "draft only". Output strictly valid JSON matching the schema.',
         jsonSchema: plannerSchema,
         expectJson: true,
         thinkingLevel: 'low'
@@ -1840,6 +1982,7 @@ INTELLIGENT EXECUTION RULES:
         task.steps.push({ index: step, action: 'done', summary: msg, status: 'ok', timestamp: new Date().toISOString() });
         task.status = 'completed';
         task.lastSummary = msg;
+        await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Done', 'done', false);
         appendAndroidChatMessage({
           role: 'assistant',
           text: `Done: ${msg}`,
@@ -1874,6 +2017,7 @@ INTELLIGENT EXECUTION RULES:
           timestamp: new Date().toISOString()
         });
         syncAndroidTasks();
+        await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Needs approval', 'paused', false);
 
         const verification = await requestAndroidVerification({
           taskId: task.id,
@@ -1916,48 +2060,174 @@ INTELLIGENT EXECUTION RULES:
       }
       if (typeof plan.url === 'string') cmdParams.url = plan.url;
 
+      const targetElement =
+        typeof plan.tag === 'number'
+          ? elements.find((el) => Number(el?.idx) === plan.tag)
+          : null;
+      const targetLabel = `${extractElementLabel(targetElement)} ${cmdParams.contentDescription || ''} ${cmdParams.label || ''}`.trim();
+
+      // Safety confirmation gate for sensitive/irreversible actions or negative user constraints
+      const blockedByNegativeConstraint =
+        hasNegativeConstraint &&
+        (plan.action === 'tap' || plan.action === 'tap_coordinates' || plan.action === 'chrome_click') &&
+        ANDROID_SEND_LABEL_REGEX.test(targetLabel);
+      const isSensitiveTap =
+        (plan.action === 'tap' || plan.action === 'tap_coordinates' || plan.action === 'chrome_click') &&
+        ANDROID_SENSITIVE_ACTION_REGEX.test(targetLabel);
+
+      if (plan.requiresConfirmation === true || blockedByNegativeConstraint || isSensitiveTap) {
+        const confirmReason = blockedByNegativeConstraint
+          ? `Your instruction says not to send/submit, so I paused before tapping "${targetLabel || plan.action}".`
+          : isSensitiveTap
+          ? `This action looks sensitive ("${targetLabel || plan.action}"). Approve to let Vixora proceed.`
+          : cleanMetaString(plan.summary || plan.thought, 260) || `Approve "${plan.action}"?`;
+
+        task.status = 'awaiting_verification';
+        task.lastSummary = `Confirmation needed: ${confirmReason}`;
+        task.updatedAt = new Date().toISOString();
+        syncAndroidTasks();
+        await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Confirm action', 'paused', false);
+
+        const verification = await requestAndroidVerification({
+          taskId: task.id,
+          question: confirmReason,
+          context: `Task: ${task.goal} (Step ${step}/${task.maxSteps})`,
+          options: ['Approve & Proceed', 'Skip Action', 'Stop Task'],
+          source: 'task'
+        });
+
+        if (stoppedAndroidTaskIds.has(taskId) || /stop|cancel/i.test(verification.reply)) {
+          task.status = 'stopped';
+          task.lastSummary = 'Stopped before sensitive action.';
+          break;
+        }
+        if (!verification.approved || /skip/i.test(verification.reply)) {
+          task.status = 'running';
+          task.lastSummary = `Skipped "${targetLabel || plan.action}".`;
+          task.steps.push({
+            index: step,
+            action: plan.action,
+            summary: `Skipped by user: ${targetLabel || plan.action}`,
+            status: 'blocked',
+            timestamp: new Date().toISOString()
+          });
+          historySummary.push(`${step}. ${plan.action} skipped by user confirmation.`);
+          syncAndroidTasks();
+          continue;
+        }
+        task.status = 'running';
+        syncAndroidTasks();
+      }
+
       const actionKey = `${plan.action}:${cmdParams.tag ?? ''}:${cmdParams.x ?? ''},${cmdParams.y ?? ''}:${cmdParams.packageName ?? ''}:${(cmdParams.text || '').slice(0, 24)}`;
       recentActionKeys.push(actionKey);
       if (recentActionKeys.length > 6) recentActionKeys.shift();
 
       let stepStatus: AndroidTaskStep['status'] = 'ok';
       let stepSummary = cleanMetaString(plan.summary || plan.thought || plan.action, 200) || plan.action;
-      try {
-        await sendAndroidCommand(plan.action, cmdParams, 15000, 'android');
-      } catch (err: any) {
-        stepStatus = /blocked|sensitive|emergency/i.test(err?.message || '') ? 'blocked' : 'error';
-        stepSummary = cleanMetaString(err?.message, 200) || `${plan.action} failed`;
+
+      // Smart execution with up to 3 attempts (including coordinate fallback when tag tap fails)
+      const maxAttempts = ANDROID_MUTATING_ACTIONS.has(plan.action) ? 3 : 1;
+      let lastError: any = null;
+      let succeeded = false;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        let attemptAction = plan.action;
+        let attemptParams = { ...cmdParams };
+
+        if (attempt === 2 && (plan.action === 'tap' || plan.action === 'chrome_click')) {
+          const center = getElementCenter(targetElement);
+          if (center) {
+            attemptAction = 'tap_coordinates';
+            attemptParams = {
+              x: center.x,
+              y: center.y,
+              label: (cmdParams.label || extractElementLabel(targetElement) || 'Tap').slice(0, 20)
+            };
+          }
+        } else if (attempt === 2 && (plan.action === 'edit_field' || plan.action === 'input_text')) {
+          delete attemptParams.tag;
+        } else if (attempt === 3 && (plan.action === 'tap' || plan.action === 'chrome_click') && targetElement) {
+          const fallbackDesc = String(targetElement.contentDescription || targetElement.text || '').trim();
+          if (fallbackDesc) {
+            attemptAction = plan.action;
+            attemptParams = targetElement.contentDescription
+              ? { contentDescription: fallbackDesc.slice(0, 60) }
+              : { text: fallbackDesc.slice(0, 60) };
+          }
+        }
+
+        try {
+          await sendAndroidCommand(attemptAction, attemptParams, 15000, 'android');
+          succeeded = true;
+          if (attempt > 1) {
+            stepSummary = `${stepSummary} (succeeded on retry #${attempt} via ${attemptAction})`;
+          }
+          break;
+        } catch (err: any) {
+          lastError = err;
+          if (/blocked|sensitive|emergency/i.test(err?.message || '')) {
+            break;
+          }
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 380));
+          }
+        }
+      }
+
+      if (!succeeded) {
+        stepStatus = /blocked|sensitive|emergency/i.test(lastError?.message || '') ? 'blocked' : 'error';
+        stepSummary = cleanMetaString(lastError?.message, 200) || `${plan.action} failed`;
+      } else if (ANDROID_MUTATING_ACTIONS.has(plan.action) && plan.action !== 'cursor_move') {
+        // Post-action verification diff via quiet tag_screen snapshot
+        await new Promise((r) => setTimeout(r, plan.action === 'open_app' || plan.action === 'open_url' ? 1100 : 480));
+        try {
+          const afterScreen: any = await sendAndroidCommand('tag_screen', { showOverlay: false, maxTags: 35 }, 9000, 'android');
+          const afterPkg = String(afterScreen?.packageName || beforePkg);
+          const afterHash = simpleScreenFingerprint(afterScreen);
+          if (afterPkg !== beforePkg) {
+            stepSummary = `${stepSummary} • verified: app changed to ${humanizeAndroidPackage(afterPkg)}`;
+          } else if (afterHash !== beforeHash) {
+            stepSummary = `${stepSummary} • verified: screen updated`;
+          } else {
+            stepSummary = `${stepSummary} • note: screen unchanged`;
+          }
+        } catch {}
       }
 
       task.steps.push({
         index: step,
         action: plan.action,
-        summary: stepSummary,
+        summary: stepSummary.slice(0, 260),
         status: stepStatus,
         timestamp: new Date().toISOString()
       });
-      task.lastSummary = stepSummary;
+      task.lastSummary = stepSummary.slice(0, 260);
       task.updatedAt = new Date().toISOString();
       historySummary.push(`${step}. ${plan.action}(${JSON.stringify(cmdParams)}) -> ${stepStatus}: ${stepSummary}`);
       syncAndroidTasks();
 
-      await new Promise((r) => setTimeout(r, plan.action === 'open_app' ? 1400 : 650));
+      await new Promise((r) => setTimeout(r, 250));
     }
 
     if (task.status === 'running') {
       task.status = 'completed';
       task.lastSummary = task.lastSummary || `Completed ${task.steps.length} step(s).`;
+      await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Done', 'done', false);
     }
   } catch (err: any) {
     task.status = 'failed';
     task.error = err?.message || 'Task execution failed.';
     task.lastSummary = task.error || 'Failed';
+    await moveAndroidCursorSafe(lastCursorAnchor.x, lastCursorAnchor.y, 'Error', 'error', false);
   } finally {
     task.updatedAt = new Date().toISOString();
     runningAndroidTaskId = null;
     pausedAndroidTaskIds.delete(taskId);
     stoppedAndroidTaskIds.delete(taskId);
     syncAndroidTasks();
+    setTimeout(() => {
+      void hideAndroidCursorSafe();
+    }, 2400);
   }
 }
 

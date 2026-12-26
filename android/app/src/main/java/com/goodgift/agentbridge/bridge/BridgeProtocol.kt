@@ -87,7 +87,7 @@ object BridgeProtocol {
                     scheduledFor = obj.optString("scheduledFor").takeIf { it.isNotBlank() && it != "null" },
                     error = obj.optString("error").takeIf { it.isNotBlank() && it != "null" },
                     steps = steps,
-                    maxSteps = obj.optInt("maxSteps", 8)
+                    maxSteps = obj.optInt("maxSteps", 16)
                 )
             )
         }
@@ -246,7 +246,7 @@ object BridgeProtocol {
 
     fun buildCreateTask(
         goal: String,
-        maxSteps: Int = 8,
+        maxSteps: Int = 16,
         startImmediately: Boolean = true,
         scheduledFor: String? = null,
         delayMinutes: Int? = null
@@ -254,7 +254,7 @@ object BridgeProtocol {
         return JSONObject().apply {
             put("type", "create_task")
             put("goal", goal.trim().take(500))
-            put("maxSteps", maxSteps.coerceIn(1, 20))
+            put("maxSteps", maxSteps.coerceIn(1, 30))
             put("startImmediately", startImmediately)
             if (!scheduledFor.isNullOrBlank()) put("scheduledFor", scheduledFor.trim())
             if (delayMinutes != null && delayMinutes > 0) put("delayMinutes", delayMinutes)

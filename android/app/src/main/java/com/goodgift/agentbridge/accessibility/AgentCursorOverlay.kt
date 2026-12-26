@@ -14,8 +14,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.PathInterpolator
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 data class OverlayTagBox(
     val id: Int,
@@ -28,9 +30,10 @@ data class OverlayTagBox(
 )
 
 /**
- * Renders a non-blocking, touch-through visual agent cursor, tap ripples,
- * swipe trails, and numbered screen element tags using TYPE_ACCESSIBILITY_OVERLAY.
- * Requires no extra SYSTEM_ALERT_WINDOW permission when hosted by GgdAccessibilityService.
+ * Renders a non-blocking, touch-through visual agent cursor with curved bezier motion,
+ * double click ripples, pointer press-dip, state-aware colors, target highlight boxes,
+ * swipe trails, pulsing status pill, and numbered screen element tags using
+ * TYPE_ACCESSIBILITY_OVERLAY. Requires no extra SYSTEM_ALERT_WINDOW permission.
  */
 class AgentCursorOverlay(private val context: Context) {
 
@@ -70,11 +73,46 @@ class AgentCursorOverlay(private val context: Context) {
         }
     }
 
-    fun moveCursorTo(x: Float, y: Float, label: String = "", ripple: Boolean = false) {
+    fun moveCursorTo(
+        x: Float,
+        y: Float,
+        label: String = "",
+        ripple: Boolean = false,
+        state: String = "moving",
+        boxLeft: Float = -1f,
+        boxTop: Float = -1f,
+        boxRight: Float = -1f,
+        boxBottom: Float = -1f
+    ) {
         mainHandler.post {
             ensureAttached()
-            overlayView?.moveTo(x, y, label, ripple)
-            rescheduleAutoHide()
+            val hasBox = boxRight > boxLeft && boxBottom > boxTop && boxRight > 0f && boxBottom > 0f
+            if (hasBox) {
+                overlayView?.highlightRect(
+                    boxLeft,
+                    boxTop,
+                    boxRight,
+                    boxBottom,
+                    editable = state.equals("typing", ignoreCase = true),
+                    durationMs = 1500L
+                )
+            }
+            overlayView?.moveTo(x, y, label, ripple, state)
+            rescheduleAutoHide(if (state == "done" || state == "error") 2_600L else AUTO_HIDE_CURSOR_MS)
+        }
+    }
+
+    fun highlightRect(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        editable: Boolean = false,
+        durationMs: Long = 1600L
+    ) {
+        mainHandler.post {
+            ensureAttached()
+            overlayView?.highlightRect(left, top, right, bottom, editable, durationMs)
         }
     }
 
@@ -82,7 +120,7 @@ class AgentCursorOverlay(private val context: Context) {
         mainHandler.post {
             ensureAttached()
             overlayView?.showSwipe(startX, startY, endX, endY, label)
-            rescheduleAutoHide()
+            rescheduleAutoHide(AUTO_HIDE_CURSOR_MS)
         }
     }
 
@@ -148,9 +186,9 @@ class AgentCursorOverlay(private val context: Context) {
         }
     }
 
-    private fun rescheduleAutoHide() {
+    private fun rescheduleAutoHide(delayMs: Long = AUTO_HIDE_CURSOR_MS) {
         mainHandler.removeCallbacks(autoHideCursorRunnable)
-        mainHandler.postDelayed(autoHideCursorRunnable, AUTO_HIDE_CURSOR_MS)
+        mainHandler.postDelayed(autoHideCursorRunnable, delayMs)
     }
 
     private class CursorOverlayView(context: Context) : View(context) {
@@ -158,6 +196,9 @@ class AgentCursorOverlay(private val context: Context) {
         private val density = context.resources.displayMetrics.density
         private val orangeColor = Color.parseColor("#E67E22")
         private val editableColor = Color.parseColor("#10B981")
+        private val thinkingColor = Color.parseColor("#F59E0B")
+        private val pausedColor = Color.parseColor("#FBBF24")
+        private val errorColor = Color.parseColor("#EF4444")
 
         private val boxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -172,6 +213,15 @@ class AgentCursorOverlay(private val context: Context) {
             style = Paint.Style.FILL
             color = Color.argb(28, 16, 185, 129)
         }
+        private val highlightStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f * density
+            color = orangeColor
+        }
+        private val highlightFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(38, 230, 126, 34)
+        }
         private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = orangeColor
@@ -185,6 +235,10 @@ class AgentCursorOverlay(private val context: Context) {
             style = Paint.Style.FILL
             color = orangeColor
         }
+        private val cursorShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(85, 0, 0, 0)
+        }
         private val cursorStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2.2f * density
@@ -194,7 +248,12 @@ class AgentCursorOverlay(private val context: Context) {
         private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 3f * density
-            color = Color.argb(180, 230, 126, 34)
+            color = orangeColor
+        }
+        private val innerHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+            color = orangeColor
         }
         private val swipePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -204,11 +263,19 @@ class AgentCursorOverlay(private val context: Context) {
         }
         private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.argb(225, 15, 23, 42)
+            color = Color.argb(232, 15, 23, 42)
         }
         private val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.2f * density
+            strokeWidth = 1.4f * density
+            color = orangeColor
+        }
+        private val pillDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = orangeColor
+        }
+        private val pillDotGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
             color = orangeColor
         }
         private val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -221,6 +288,9 @@ class AgentCursorOverlay(private val context: Context) {
         private var cursorX = 360f
         private var cursorY = 640f
         private var cursorLabel = ""
+        private var cursorState = "moving"
+        private var cursorScale = 1f
+        private var pulsePhase = 0f
 
         private var rippleProgress = 1f
         private var rippleX = 0f
@@ -232,34 +302,129 @@ class AgentCursorOverlay(private val context: Context) {
         private var swipeEndX = 0f
         private var swipeEndY = 0f
 
+        private var highlightAlpha = 0f
+        private var highlightEditable = false
+        private val highlightBox = RectF()
+
         private var tags: List<OverlayTagBox> = emptyList()
         private var moveAnimator: ValueAnimator? = null
         private var rippleAnimator: ValueAnimator? = null
+        private var pressAnimator: ValueAnimator? = null
         private var swipeAnimator: ValueAnimator? = null
+        private var highlightAnimator: ValueAnimator? = null
+        private var pulseAnimator: ValueAnimator? = null
         private val pointerPath = Path()
         private val tempRect = RectF()
+        private val easeInterpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
 
-        fun moveTo(targetX: Float, targetY: Float, label: String, ripple: Boolean) {
-            val startX = if (cursorVisible) cursorX else targetX
-            val startY = if (cursorVisible) cursorY else targetY
-            cursorVisible = true
-            cursorLabel = label.take(36)
+        private fun accentColorForState(state: String): Int = when (state.lowercase()) {
+            "thinking" -> thinkingColor
+            "typing", "done" -> editableColor
+            "paused" -> pausedColor
+            "error" -> errorColor
+            "clicking", "moving", "idle" -> orangeColor
+            else -> orangeColor
+        }
 
-            moveAnimator?.cancel()
-            moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = if (startX == targetX && startY == targetY) 0L else 260L
-                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+        private fun ensurePulseRunning() {
+            if (pulseAnimator?.isRunning == true) return
+            pulseAnimator = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
+                duration = 1400L
+                repeatCount = ValueAnimator.INFINITE
                 addUpdateListener { anim ->
-                    val frac = anim.animatedValue as Float
-                    cursorX = startX + (targetX - startX) * frac
-                    cursorY = startY + (targetY - startY) * frac
+                    if (!cursorVisible) {
+                        cancel()
+                        return@addUpdateListener
+                    }
+                    pulsePhase = anim.animatedValue as Float
                     invalidate()
                 }
                 start()
             }
+        }
 
-            if (ripple) {
-                triggerRipple(targetX, targetY)
+        fun moveTo(targetX: Float, targetY: Float, label: String, ripple: Boolean, state: String) {
+            val viewW = if (width > 0) width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
+            val viewH = if (height > 0) height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
+            val clampedTargetX = targetX.coerceIn(6f * density, max(6f * density, viewW - 6f * density))
+            val clampedTargetY = targetY.coerceIn(6f * density, max(6f * density, viewH - 6f * density))
+
+            val startX = if (cursorVisible) cursorX else clampedTargetX
+            val startY = if (cursorVisible) cursorY else clampedTargetY
+            cursorVisible = true
+            cursorState = state.ifBlank { if (ripple) "clicking" else "moving" }
+            cursorLabel = label.take(36)
+            ensurePulseRunning()
+
+            val dx = clampedTargetX - startX
+            val dy = clampedTargetY - startY
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+
+            // Subtle organic quadratic bezier control point perpendicular to travel vector
+            val ctrlX: Float
+            val ctrlY: Float
+            if (dist > 4f) {
+                val sign = if (((clampedTargetX + clampedTargetY).toInt() and 1) == 0) 1f else -1f
+                val curveMag = min(82f * density, dist * 0.16f) * sign
+                val nx = -dy / dist
+                val ny = dx / dist
+                ctrlX = (startX + clampedTargetX) * 0.5f + nx * curveMag
+                ctrlY = (startY + clampedTargetY) * 0.5f + ny * curveMag
+            } else {
+                ctrlX = clampedTargetX
+                ctrlY = clampedTargetY
+            }
+
+            val durationMs = if (dist < 2f) {
+                0L
+            } else {
+                (280L + (dist / (3.2f * density)).toLong()).coerceIn(300L, 750L)
+            }
+
+            moveAnimator?.cancel()
+            if (durationMs == 0L) {
+                cursorX = clampedTargetX
+                cursorY = clampedTargetY
+                if (ripple) triggerRipple(clampedTargetX, clampedTargetY)
+            } else {
+                moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = durationMs
+                    interpolator = easeInterpolator
+                    addUpdateListener { anim ->
+                        val t = anim.animatedValue as Float
+                        val inv = 1f - t
+                        cursorX = inv * inv * startX + 2f * inv * t * ctrlX + t * t * clampedTargetX
+                        cursorY = inv * inv * startY + 2f * inv * t * ctrlY + t * t * clampedTargetY
+                        invalidate()
+                    }
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            cursorX = clampedTargetX
+                            cursorY = clampedTargetY
+                            if (ripple && cursorVisible) {
+                                triggerRipple(clampedTargetX, clampedTargetY)
+                            }
+                            invalidate()
+                        }
+                    })
+                    start()
+                }
+            }
+            invalidate()
+        }
+
+        fun highlightRect(left: Float, top: Float, right: Float, bottom: Float, editable: Boolean, durationMs: Long) {
+            highlightBox.set(left, top, right, bottom)
+            highlightEditable = editable
+            highlightAnimator?.cancel()
+            highlightAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+                duration = durationMs.coerceIn(450L, 3500L)
+                interpolator = easeInterpolator
+                addUpdateListener { anim ->
+                    highlightAlpha = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
             }
             invalidate()
         }
@@ -270,13 +435,15 @@ class AgentCursorOverlay(private val context: Context) {
             swipeEndX = ex
             swipeEndY = ey
             cursorVisible = true
+            cursorState = "moving"
             cursorLabel = label.take(36)
             cursorX = ex
             cursorY = ey
+            ensurePulseRunning()
 
             swipeAnimator?.cancel()
             swipeAnimator = ValueAnimator.ofInt(220, 0).apply {
-                duration = 650L
+                duration = 700L
                 addUpdateListener { anim ->
                     swipeAlpha = anim.animatedValue as Int
                     invalidate()
@@ -291,10 +458,20 @@ class AgentCursorOverlay(private val context: Context) {
             rippleY = y
             rippleAnimator?.cancel()
             rippleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 520L
-                interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+                duration = 560L
+                interpolator = easeInterpolator
                 addUpdateListener { anim ->
                     rippleProgress = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+            pressAnimator?.cancel()
+            pressAnimator = ValueAnimator.ofFloat(1f, 0.84f, 1f).apply {
+                duration = 240L
+                interpolator = easeInterpolator
+                addUpdateListener { anim ->
+                    cursorScale = anim.animatedValue as Float
                     invalidate()
                 }
                 start()
@@ -309,9 +486,14 @@ class AgentCursorOverlay(private val context: Context) {
         fun hideCursor() {
             moveAnimator?.cancel()
             rippleAnimator?.cancel()
+            pressAnimator?.cancel()
             swipeAnimator?.cancel()
+            highlightAnimator?.cancel()
+            pulseAnimator?.cancel()
             cursorVisible = false
+            cursorScale = 1f
             swipeAlpha = 0
+            highlightAlpha = 0f
             rippleProgress = 1f
             invalidate()
         }
@@ -319,6 +501,16 @@ class AgentCursorOverlay(private val context: Context) {
         fun clearAll() {
             tags = emptyList()
             hideCursor()
+        }
+
+        override fun onDetachedFromWindow() {
+            moveAnimator?.cancel()
+            rippleAnimator?.cancel()
+            pressAnimator?.cancel()
+            swipeAnimator?.cancel()
+            highlightAnimator?.cancel()
+            pulseAnimator?.cancel()
+            super.onDetachedFromWindow()
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -341,7 +533,7 @@ class AgentCursorOverlay(private val context: Context) {
                 val textW = badgeTextPaint.measureText(badgeText)
                 val badgeW = textW + 10f * density
                 val badgeH = 18f * density
-                val bx = min(max(4f * density, tag.left), width - badgeW - 4f * density)
+                val bx = min(max(4f * density, tag.left), max(4f * density, width - badgeW - 4f * density))
                 val by = if (tag.top - badgeH > 4f * density) tag.top - badgeH + 2f * density else tag.top + 2f * density
                 tempRect.set(bx, by, bx + badgeW, by + badgeH)
                 badgeBgPaint.color = if (tag.editable) editableColor else orangeColor
@@ -349,22 +541,52 @@ class AgentCursorOverlay(private val context: Context) {
                 canvas.drawText(badgeText, bx + 5f * density, by + badgeH - 5f * density, badgeTextPaint)
             }
 
-            // 2. Swipe trail line
+            // 2. Target element highlight box before click/edit
+            if (highlightAlpha > 0.01f) {
+                val baseColor = if (highlightEditable) editableColor else orangeColor
+                highlightFillPaint.color = Color.argb(
+                    (highlightAlpha * 48).toInt().coerceIn(0, 48),
+                    Color.red(baseColor),
+                    Color.green(baseColor),
+                    Color.blue(baseColor)
+                )
+                highlightStrokePaint.color = Color.argb(
+                    (highlightAlpha * 235).toInt().coerceIn(0, 235),
+                    Color.red(baseColor),
+                    Color.green(baseColor),
+                    Color.blue(baseColor)
+                )
+                canvas.drawRoundRect(highlightBox, 8f * density, 8f * density, highlightFillPaint)
+                canvas.drawRoundRect(highlightBox, 8f * density, 8f * density, highlightStrokePaint)
+            }
+
+            // 3. Swipe trail line
             if (swipeAlpha > 0) {
                 swipePaint.alpha = swipeAlpha
                 canvas.drawLine(swipeStartX, swipeStartY, swipeEndX, swipeEndY, swipePaint)
             }
 
-            // 3. Tap ripple pulse
+            val accent = accentColorForState(cursorState)
+
+            // 4. Double concentric tap ripple pulse
             if (rippleProgress < 1f) {
-                val radius = (12f + 38f * rippleProgress) * density
+                val outerRadius = (10f + 42f * rippleProgress) * density
+                haloPaint.color = accent
                 haloPaint.alpha = ((1f - rippleProgress) * 230).toInt().coerceIn(0, 230)
-                canvas.drawCircle(rippleX, rippleY, radius, haloPaint)
+                canvas.drawCircle(rippleX, rippleY, outerRadius, haloPaint)
+
+                if (rippleProgress > 0.14f) {
+                    val innerP = ((rippleProgress - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                    val innerRadius = (6f + 26f * innerP) * density
+                    innerHaloPaint.color = accent
+                    innerHaloPaint.alpha = ((1f - innerP) * 210).toInt().coerceIn(0, 210)
+                    canvas.drawCircle(rippleX, rippleY, innerRadius, innerHaloPaint)
+                }
             }
 
-            // 4. Visual agent pointer cursor + compact live action pill
+            // 5. Visual agent pointer cursor + pulsing status dot action pill
             if (cursorVisible) {
-                val s = 1.05f * density
+                val s = 1.05f * density * cursorScale
                 pointerPath.reset()
                 pointerPath.moveTo(cursorX, cursorY)
                 pointerPath.lineTo(cursorX, cursorY + 24f * s)
@@ -375,24 +597,53 @@ class AgentCursorOverlay(private val context: Context) {
                 pointerPath.lineTo(cursorX + 19f * s, cursorY + 15.5f * s)
                 pointerPath.close()
 
+                canvas.save()
+                canvas.translate(1.5f * density, 2.5f * density)
+                canvas.drawPath(pointerPath, cursorShadowPaint)
+                canvas.restore()
+
+                cursorFillPaint.color = accent
                 canvas.drawPath(pointerPath, cursorFillPaint)
                 canvas.drawPath(pointerPath, cursorStrokePaint)
 
                 if (cursorLabel.isNotBlank()) {
-                    val padX = 10f * density
-                    val pillH = 24f * density
+                    val padLeft = 10f * density
+                    val padRight = 11f * density
+                    val dotRadius = 3.6f * density
+                    val dotGap = 7f * density
+                    val pillH = 25f * density
                     val textW = pillTextPaint.measureText(cursorLabel)
-                    val pillW = textW + padX * 2f
-                    val px = if (cursorX + 20f * density + pillW < width) {
+                    val pillW = padLeft + dotRadius * 2f + dotGap + textW + padRight
+                    val maxPx = max(8f * density, width - pillW - 8f * density)
+                    val rawPx = if (cursorX + 20f * density + pillW < width) {
                         cursorX + 18f * density
                     } else {
-                        max(8f * density, cursorX - pillW - 10f * density)
+                        cursorX - pillW - 10f * density
                     }
-                    val py = min(max(8f * density, cursorY + 24f * density), height - pillH - 12f * density)
+                    val px = rawPx.coerceIn(8f * density, maxPx)
+                    val maxPy = max(8f * density, height - pillH - 12f * density)
+                    val py = (cursorY + 24f * density).coerceIn(8f * density, maxPy)
+
                     tempRect.set(px, py, px + pillW, py + pillH)
-                    canvas.drawRoundRect(tempRect, 12f * density, 12f * density, pillBgPaint)
-                    canvas.drawRoundRect(tempRect, 12f * density, 12f * density, pillBorderPaint)
-                    canvas.drawText(cursorLabel, px + padX, py + pillH - 7.5f * density, pillTextPaint)
+                    pillBorderPaint.color = accent
+                    canvas.drawRoundRect(tempRect, 12.5f * density, 12.5f * density, pillBgPaint)
+                    canvas.drawRoundRect(tempRect, 12.5f * density, 12.5f * density, pillBorderPaint)
+
+                    val dotCx = px + padLeft + dotRadius
+                    val dotCy = py + pillH * 0.5f
+                    val pulseFactor = (sin(pulsePhase.toDouble()).toFloat() + 1f) * 0.5f
+                    pillDotGlowPaint.color = accent
+                    pillDotGlowPaint.alpha = (45 + (pulseFactor * 85).toInt()).coerceIn(0, 140)
+                    canvas.drawCircle(dotCx, dotCy, dotRadius + (2.5f + 2.2f * pulseFactor) * density, pillDotGlowPaint)
+                    pillDotPaint.color = accent
+                    canvas.drawCircle(dotCx, dotCy, dotRadius, pillDotPaint)
+
+                    canvas.drawText(
+                        cursorLabel,
+                        dotCx + dotRadius + dotGap,
+                        py + pillH - 8f * density,
+                        pillTextPaint
+                    )
                 }
             }
         }

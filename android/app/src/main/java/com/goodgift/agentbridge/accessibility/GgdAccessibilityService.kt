@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.goodgift.agentbridge.model.CommandExecutionResult
 import com.goodgift.agentbridge.model.ScreenSnapshotMeta
 import com.goodgift.agentbridge.safety.SafetyPolicy
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -172,6 +173,7 @@ class GgdAccessibilityService : AccessibilityService() {
         val (nodes, textExcerpt) = AccessibilityNodeSerializer.serializeTree(root, maxNodes, maxTextLen)
         lastSerializedNodes = nodes
         val pkg = root.packageName?.toString().orEmpty().ifBlank { currentPackageName }
+        val meta = AccessibilityNodeSerializer.computeScreenMeta(nodes, textExcerpt, pkg)
 
         return CommandExecutionResult(
             ok = true,
@@ -181,6 +183,8 @@ class GgdAccessibilityService : AccessibilityService() {
                 "isChrome" to isChromePackage(pkg),
                 "elementCount" to nodes.size,
                 "textExcerpt" to textExcerpt,
+                "textHash" to meta.textHash,
+                "warnings" to meta.warnings,
                 "elements" to nodes.map { it.toMap() }
             )
         )
@@ -197,6 +201,7 @@ class GgdAccessibilityService : AccessibilityService() {
         val (nodes, textExcerpt) = AccessibilityNodeSerializer.serializeTree(root, maxNodes, maxTextLen)
         lastSerializedNodes = nodes
         val pkg = root.packageName?.toString().orEmpty().ifBlank { currentPackageName }
+        val meta = AccessibilityNodeSerializer.computeScreenMeta(nodes, textExcerpt, pkg)
 
         val metrics = resources.displayMetrics
         val tagNodes = nodes.filter { n ->
@@ -236,6 +241,8 @@ class GgdAccessibilityService : AccessibilityService() {
                 "overlayDrawn" to (showScreenTags && params["showOverlay"] != false),
                 "elementCount" to nodes.size,
                 "textExcerpt" to textExcerpt,
+                "textHash" to meta.textHash,
+                "warnings" to meta.warnings,
                 "elements" to tagNodes.map { it.toMap() },
                 "screenWidth" to metrics.widthPixels,
                 "screenHeight" to metrics.heightPixels
@@ -250,13 +257,28 @@ class GgdAccessibilityService : AccessibilityService() {
         val tagIdx = parseTagIndex(params)
         val label = params["label"]?.toString()?.trim().orEmpty().ifBlank { "Vixora" }
         val ripple = params["ripple"] == true
+        val state = params["state"]?.toString()?.trim().orEmpty()
+            .ifBlank { if (ripple) "clicking" else "moving" }
+
+        var boxLeft = (params["boxLeft"] as? Number)?.toFloat() ?: -1f
+        var boxTop = (params["boxTop"] as? Number)?.toFloat() ?: -1f
+        var boxRight = (params["boxRight"] as? Number)?.toFloat() ?: -1f
+        var boxBottom = (params["boxBottom"] as? Number)?.toFloat() ?: -1f
 
         val coords = if (tagIdx != null) {
             val cached = lastSerializedNodes.firstOrNull { it.id == tagIdx }
                 ?: return CommandExecutionResult(false, error = "Tag #$tagIdx not found. Run tag_screen first.")
-            val cx = ((cached.bounds["left"] ?: 0) + (cached.bounds["right"] ?: 0)) / 2f
-            val cy = ((cached.bounds["top"] ?: 0) + (cached.bounds["bottom"] ?: 0)) / 2f
-            cx to cy
+            val bl = (cached.bounds["left"] ?: 0).toFloat()
+            val bt = (cached.bounds["top"] ?: 0).toFloat()
+            val br = (cached.bounds["right"] ?: 0).toFloat()
+            val bb = (cached.bounds["bottom"] ?: 0).toFloat()
+            if (boxRight <= boxLeft || boxBottom <= boxTop) {
+                boxLeft = bl
+                boxTop = bt
+                boxRight = br
+                boxBottom = bb
+            }
+            ((bl + br) / 2f) to ((bt + bb) / 2f)
         } else {
             val x = (params["x"] as? Number)?.toFloat()
                 ?: return CommandExecutionResult(false, error = "Provide x/y coordinates or tag index.")
@@ -268,8 +290,18 @@ class GgdAccessibilityService : AccessibilityService() {
         val metrics = resources.displayMetrics
         val cx = coords.first.coerceIn(0f, metrics.widthPixels.toFloat())
         val cy = coords.second.coerceIn(0f, metrics.heightPixels.toFloat())
-        cursorOverlay?.moveCursorTo(cx, cy, label, ripple)
-        return CommandExecutionResult(true, mapOf("moved" to true, "x" to cx, "y" to cy, "label" to label))
+        cursorOverlay?.moveCursorTo(
+            x = cx,
+            y = cy,
+            label = label,
+            ripple = ripple,
+            state = state,
+            boxLeft = boxLeft,
+            boxTop = boxTop,
+            boxRight = boxRight,
+            boxBottom = boxBottom
+        )
+        return CommandExecutionResult(true, mapOf("moved" to true, "x" to cx, "y" to cy, "label" to label, "state" to state))
     }
 
     private fun showActionPill(label: String) {
@@ -406,7 +438,18 @@ class GgdAccessibilityService : AccessibilityService() {
         node.getBoundsInScreen(rect)
         if (showVisualCursor && rect.width() > 0 && rect.height() > 0) {
             val pill = if (label.isNotBlank()) "Tap: ${label.take(18)}" else if (tagIdx != null) "Tap #$tagIdx" else "Tap"
-            cursorOverlay?.moveCursorTo(rect.centerX().toFloat(), rect.centerY().toFloat(), pill, ripple = true)
+            cursorOverlay?.moveCursorTo(
+                x = rect.centerX().toFloat(),
+                y = rect.centerY().toFloat(),
+                label = pill,
+                ripple = true,
+                state = "clicking",
+                boxLeft = rect.left.toFloat(),
+                boxTop = rect.top.toFloat(),
+                boxRight = rect.right.toFloat(),
+                boxBottom = rect.bottom.toFloat()
+            )
+            delay(280L)
         }
 
         // Try direct ACTION_CLICK walking clickable ancestors if needed
@@ -414,6 +457,7 @@ class GgdAccessibilityService : AccessibilityService() {
         var depth = 0
         while (cursor != null && depth < 4) {
             if (cursor.isClickable && cursor.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                delay(300L)
                 return CommandExecutionResult(
                     ok = true,
                     result = mapOf(
@@ -434,6 +478,7 @@ class GgdAccessibilityService : AccessibilityService() {
         }
         val tapped = dispatchTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
         return if (tapped) {
+            delay(300L)
             CommandExecutionResult(
                 ok = true,
                 result = mapOf(
@@ -462,10 +507,18 @@ class GgdAccessibilityService : AccessibilityService() {
         val clampedX = x.coerceIn(0f, metrics.widthPixels.toFloat())
         val clampedY = y.coerceIn(0f, metrics.heightPixels.toFloat())
         if (showVisualCursor) {
-            cursorOverlay?.moveCursorTo(clampedX, clampedY, params["label"]?.toString()?.take(20) ?: "Tap", ripple = true)
+            cursorOverlay?.moveCursorTo(
+                x = clampedX,
+                y = clampedY,
+                label = params["label"]?.toString()?.take(20) ?: "Tap",
+                ripple = true,
+                state = "clicking"
+            )
+            delay(220L)
         }
         val ok = dispatchTapGesture(clampedX, clampedY)
         return if (ok) {
+            delay(280L)
             CommandExecutionResult(true, mapOf("clicked" to true, "x" to clampedX, "y" to clampedY))
         } else {
             CommandExecutionResult(false, error = "Tap gesture cancelled or failed.")
@@ -490,6 +543,7 @@ class GgdAccessibilityService : AccessibilityService() {
         }
         val ok = dispatchSwipeGesture(startX, startY, endX, endY, durationMs)
         return if (ok) {
+            delay(280L)
             CommandExecutionResult(true, mapOf("swiped" to true, "durationMs" to durationMs))
         } else {
             CommandExecutionResult(false, error = "Swipe gesture cancelled or failed.")
@@ -526,6 +580,7 @@ class GgdAccessibilityService : AccessibilityService() {
                     AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                 }
                 if (scrollable.performAction(action)) {
+                    delay(260L)
                     return CommandExecutionResult(true, mapOf("scrolled" to true, "direction" to direction, "method" to "action_scroll"))
                 }
             }
@@ -533,13 +588,71 @@ class GgdAccessibilityService : AccessibilityService() {
 
         val ok = dispatchSwipeGesture(sx, sy, ex, ey, 300L)
         return if (ok) {
+            delay(280L)
             CommandExecutionResult(true, mapOf("scrolled" to true, "direction" to direction, "method" to "gesture"))
         } else {
             CommandExecutionResult(false, error = "Scroll gesture failed.")
         }
     }
 
-    private fun inputText(
+    private suspend fun typeProgressively(
+        target: AccessibilityNodeInfo,
+        finalText: String,
+        prefix: String = ""
+    ): Boolean {
+        val total = finalText.length
+        if (total == 0 || finalText.length <= prefix.length) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+            }
+            return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        }
+
+        val deltaLen = finalText.length - prefix.length
+        val steps = if (deltaLen <= 48) {
+            val chunkSize = when {
+                deltaLen <= 12 -> 2
+                deltaLen <= 28 -> 3
+                else -> 4
+            }
+            val indices = mutableListOf<Int>()
+            var pos = prefix.length + chunkSize
+            while (pos < finalText.length) {
+                indices.add(pos)
+                pos += chunkSize
+            }
+            indices.add(finalText.length)
+            indices
+        } else {
+            listOf(
+                prefix.length + (deltaLen * 0.25f).toInt(),
+                prefix.length + (deltaLen * 0.55f).toInt(),
+                prefix.length + (deltaLen * 0.82f).toInt(),
+                finalText.length
+            ).distinct()
+        }
+
+        var lastOk = false
+        for ((i, endIdx) in steps.withIndex()) {
+            val partial = finalText.substring(0, endIdx.coerceAtMost(finalText.length))
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, partial)
+            }
+            lastOk = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (!lastOk) {
+                val fallbackArgs = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+                }
+                return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, fallbackArgs)
+            }
+            if (i < steps.lastIndex) {
+                delay(if (deltaLen <= 48) (38L + (i % 3) * 14L) else 75L)
+            }
+        }
+        return lastOk
+    }
+
+    private suspend fun inputText(
         params: Map<String, Any?>,
         showVisualCursor: Boolean = true
     ): CommandExecutionResult {
@@ -573,22 +686,31 @@ class GgdAccessibilityService : AccessibilityService() {
         val rect = Rect()
         target.getBoundsInScreen(rect)
         if (showVisualCursor && rect.width() > 0 && rect.height() > 0) {
-            cursorOverlay?.moveCursorTo(rect.centerX().toFloat(), rect.centerY().toFloat(), "Typing...", ripple = true)
+            cursorOverlay?.moveCursorTo(
+                x = rect.centerX().toFloat(),
+                y = rect.centerY().toFloat(),
+                label = "Typing...",
+                ripple = true,
+                state = "typing",
+                boxLeft = rect.left.toFloat(),
+                boxTop = rect.top.toFloat(),
+                boxRight = rect.right.toFloat(),
+                boxBottom = rect.bottom.toFloat()
+            )
+            delay(200L)
         }
 
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        }
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val ok = typeProgressively(target, text)
         return if (ok) {
+            delay(220L)
             CommandExecutionResult(true, mapOf("typed" to true, "length" to text.length, "tag" to tagIdx))
         } else {
             CommandExecutionResult(false, error = "Field rejected ACTION_SET_TEXT.")
         }
     }
 
-    private fun editField(
+    private suspend fun editField(
         params: Map<String, Any?>,
         showVisualCursor: Boolean = true
     ): CommandExecutionResult {
@@ -638,17 +760,33 @@ class GgdAccessibilityService : AccessibilityService() {
             val pill = when (mode) {
                 "clear" -> "Clearing field"
                 "append" -> "Appending text"
-                else -> "Editing field"
+                else -> "Typing..."
             }
-            cursorOverlay?.moveCursorTo(rect.centerX().toFloat(), rect.centerY().toFloat(), pill, ripple = true)
+            cursorOverlay?.moveCursorTo(
+                x = rect.centerX().toFloat(),
+                y = rect.centerY().toFloat(),
+                label = pill,
+                ripple = true,
+                state = "typing",
+                boxLeft = rect.left.toFloat(),
+                boxTop = rect.top.toFloat(),
+                boxRight = rect.right.toFloat(),
+                boxBottom = rect.bottom.toFloat()
+            )
+            delay(200L)
         }
 
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+        val ok = if (mode == "clear") {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+            }
+            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } else {
+            typeProgressively(target, finalText, prefix = if (mode == "append") existing else "")
         }
-        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         return if (ok) {
+            delay(220L)
             CommandExecutionResult(
                 ok = true,
                 result = mapOf(
@@ -664,7 +802,7 @@ class GgdAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun inputChromeText(
+    private suspend fun inputChromeText(
         params: Map<String, Any?>,
         showVisualCursor: Boolean = true
     ): CommandExecutionResult {

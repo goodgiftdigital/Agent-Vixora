@@ -31,7 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -57,6 +59,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +76,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.goodgift.agentbridge.model.AgentSubTab
 import com.goodgift.agentbridge.model.AndroidChatMessage
@@ -250,6 +256,7 @@ fun TasksScreen(
                 state = state,
                 isOnline = isOnline,
                 onSendChat = onSendChat,
+                onControlTask = onControlTask,
                 onTagScreen = onTagScreen,
                 onClearTags = onClearTags,
                 onVisionScan = onVisionScan,
@@ -442,6 +449,7 @@ private fun AgentChatSection(
     state: BridgeUiState,
     isOnline: Boolean,
     onSendChat: (String) -> Unit,
+    onControlTask: (taskId: String, action: String) -> Unit,
     onTagScreen: () -> Unit,
     onClearTags: () -> Unit,
     onVisionScan: () -> Unit,
@@ -450,6 +458,9 @@ private fun AgentChatSection(
 ) {
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val activeTask = state.tasks.firstOrNull {
+        it.status == "running" || it.status == "paused" || it.status == "awaiting_verification"
+    }
 
     LaunchedEffect(state.chatMessages.size) {
         if (state.chatMessages.isNotEmpty()) {
@@ -470,6 +481,76 @@ private fun AgentChatSection(
             onVisionScan = onVisionScan,
             onEmergencyStop = onEmergencyStop
         )
+
+        if (activeTask != null) {
+            val totalSteps = activeTask.maxSteps.coerceAtLeast(1)
+            val progress = (activeTask.steps.size.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+            val isPaused = activeTask.status == "paused"
+            Surface(
+                color = GgdSurface,
+                border = BorderStroke(1.dp, if (isPaused) GgdWarning else GgdOrange.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Step ${activeTask.steps.size} / $totalSteps • ${activeTask.status.replace('_', ' ').uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPaused) GgdWarning else GgdOrange
+                            )
+                            Text(
+                                text = activeTask.lastSummary.ifBlank { activeTask.goal },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { onControlTask(activeTask.id, if (isPaused) "resume" else "pause") },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = if (isPaused) "Resume task" else "Pause task",
+                                tint = if (isPaused) GgdSuccess else GgdWarning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onControlTask(activeTask.id, "stop") },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop task",
+                                tint = GgdDanger,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (isPaused) GgdWarning else GgdOrange,
+                        trackColor = GgdSurfaceVariant
+                    )
+                }
+            }
+        }
 
         if (state.chatMessages.isEmpty()) {
             Box(
@@ -496,14 +577,15 @@ private fun AgentChatSection(
                             Text("Hi! Chat with Vixora", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            text = "Ask Vixora anything or tell it to control your phone in real time. Tasks run immediately unless you specify a time.",
+                            text = "Ask Vixora anything or tell it to control your phone in real time. Sensitive actions pause for your approval.",
                             style = MaterialTheme.typography.bodySmall,
                             color = GgdTextMuted
                         )
                         val starters = listOf(
                             "What is on my screen right now?",
-                            "Tag all buttons on my screen",
-                            "Open Chrome and check my tasks"
+                            "Search YouTube & summarize top 5 videos",
+                            "Open Gmail & write a draft to test@example.com (don't send)",
+                            "Tag all buttons on my screen"
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             starters.forEach { prompt ->
@@ -513,7 +595,12 @@ private fun AgentChatSection(
                                     border = BorderStroke(1.dp, GgdOrange.copy(alpha = 0.5f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(prompt, color = if (isOnline) GgdOrange else GgdTextMuted)
+                                    Text(
+                                        text = prompt,
+                                        color = if (isOnline) GgdOrange else GgdTextMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -980,6 +1067,26 @@ private fun AgentTasksSection(
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    // Starter goal chips (matching Chrome Extension)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "Draft email (don't send)" to "Open Gmail & write a draft to test@example.com (don't send)",
+                            "YouTube top 5" to "Search YouTube & summarize top 5 videos",
+                            "Inspect screen" to "Inspect the current screen and summarize what is visible"
+                        ).forEach { (chipLabel, chipGoal) ->
+                            OutlinedButton(
+                                onClick = { goalInput = chipGoal },
+                                border = BorderStroke(1.dp, GgdBorder)
+                            ) {
+                                Text(chipLabel, style = MaterialTheme.typography.labelSmall, color = GgdTextMuted)
+                            }
+                        }
+                    }
                     // Timing selector — defaults to NOW (real-time)
                     Row(
                         modifier = Modifier
@@ -1041,6 +1148,8 @@ private fun AgentTasksSection(
         val visionSummary = state.lastVisionSummary
         if (!visionSummary.isNullOrBlank()) {
             item {
+                val clipboardManager = LocalClipboardManager.current
+                var copied by remember(visionSummary) { mutableStateOf(false) }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = GgdSurface),
                     border = BorderStroke(1.dp, GgdSuccess.copy(alpha = 0.45f)),
@@ -1052,11 +1161,31 @@ private fun AgentTasksSection(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Rounded.Visibility, contentDescription = null, tint = GgdSuccess, modifier = Modifier.size(16.dp))
-                            Text("Latest Vision Analysis", style = MaterialTheme.typography.labelLarge, color = GgdSuccess, fontWeight = FontWeight.Bold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Visibility, contentDescription = null, tint = GgdSuccess, modifier = Modifier.size(16.dp))
+                                Text("Latest Vision Analysis", style = MaterialTheme.typography.labelLarge, color = GgdSuccess, fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(visionSummary))
+                                    copied = true
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = if (copied) "Copied" else "Copy summary",
+                                    tint = if (copied) GgdSuccess else GgdTextMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                         Text(
                             text = visionSummary,
@@ -1180,6 +1309,44 @@ private fun TaskItemCard(
                 }
             }
 
+            val clipboardManager = LocalClipboardManager.current
+            var summaryCopied by remember(task.id, task.lastSummary) { mutableStateOf(false) }
+            val totalSteps = task.maxSteps.coerceAtLeast(1)
+            val isActive = task.status == "running" || task.status == "paused" || task.status == "awaiting_verification"
+
+            if (isActive || (task.status == "completed" && task.steps.isNotEmpty())) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Step ${task.steps.size} / $totalSteps",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (isActive) {
+                            Text(
+                                text = "${((task.steps.size.toFloat() / totalSteps) * 100).toInt().coerceIn(0, 100)}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GgdTextMuted
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { (task.steps.size.toFloat() / totalSteps).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = statusColor,
+                        trackColor = GgdSurfaceVariant
+                    )
+                }
+            }
+
             if (task.lastSummary.isNotBlank()) {
                 Text(
                     text = task.lastSummary,
@@ -1206,11 +1373,15 @@ private fun TaskItemCard(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    task.steps.takeLast(4).forEach { step ->
+                    task.steps.takeLast(5).forEach { step ->
                         Text(
                             text = "${step.index}. [${step.action}] ${step.summary}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (step.status == "error") GgdDanger else Color.White
+                            color = when (step.status) {
+                                "error" -> GgdDanger
+                                "blocked" -> GgdWarning
+                                else -> Color.White
+                            }
                         )
                     }
                 }
@@ -1238,6 +1409,23 @@ private fun TaskItemCard(
                         Spacer(Modifier.size(4.dp))
                         Text("Stop", color = GgdDanger)
                     }
+                } else if (task.status == "paused") {
+                    OutlinedButton(
+                        onClick = { onControl(task.id, "resume") },
+                        border = BorderStroke(1.dp, GgdSuccess)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = GgdSuccess, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Resume", color = GgdSuccess)
+                    }
+                    OutlinedButton(
+                        onClick = { onControl(task.id, "stop") },
+                        border = BorderStroke(1.dp, GgdDanger)
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, tint = GgdDanger, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Stop", color = GgdDanger)
+                    }
                 } else if (task.status != "completed") {
                     OutlinedButton(
                         onClick = { onControl(task.id, "resume") },
@@ -1246,6 +1434,23 @@ private fun TaskItemCard(
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = GgdSuccess, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.size(4.dp))
                         Text(if (task.status == "scheduled") "Run Now" else "Run", color = GgdSuccess)
+                    }
+                } else if (task.lastSummary.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(task.lastSummary))
+                            summaryCopied = true
+                        },
+                        border = BorderStroke(1.dp, if (summaryCopied) GgdSuccess else GgdBorder)
+                    ) {
+                        Icon(
+                            imageVector = if (summaryCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy summary",
+                            tint = if (summaryCopied) GgdSuccess else GgdTextMuted,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (summaryCopied) "Copied" else "Copy", color = if (summaryCopied) GgdSuccess else Color.White)
                     }
                 }
                 Spacer(Modifier.weight(1f))
