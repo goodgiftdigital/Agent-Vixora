@@ -145,6 +145,9 @@ import {
   verifyPairedAndroidToken,
   verifyPairedExtensionToken,
   planExtensionAutonomousStep,
+  assistExtensionMessage,
+  directConnectChromeExtension,
+  getOrCreateExtensionConnectKey,
   notifyAndroidLiveEvent,
   runAutonomousBrowserTask,
   setBrowserEngine,
@@ -2520,6 +2523,85 @@ Return JSON in this EXACT schema:
     }
   });
 
+  app.options('/api/browser-agent/extension/direct-connect', (req, res) => {
+    const reqOrigin = String(req.headers.origin || '');
+    if (reqOrigin.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.status(204).end();
+  });
+
+  const directConnectHits = new Map<string, number[]>();
+  app.post('/api/browser-agent/extension/direct-connect', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const reqOrigin = String(req.headers.origin || '');
+    if (reqOrigin.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    const clientIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.ip || 'unknown';
+    const now = Date.now();
+    const recent = (directConnectHits.get(clientIp) || []).filter((t) => now - t < 60_000);
+    if (recent.length >= 20) {
+      return res.status(429).json({ ok: false, error: 'Too many connect attempts. Please wait a moment.' });
+    }
+    recent.push(now);
+    directConnectHits.set(clientIp, recent);
+    try {
+      const result = directConnectChromeExtension({
+        connectKey: String(req.body?.connectKey || ''),
+        browserLabel: typeof req.body?.browserLabel === 'string' ? req.body.browserLabel : 'Vixora Chrome Extension',
+        model: typeof req.body?.model === 'string' ? req.body.model : undefined
+      });
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(401).json({ ok: false, error: err?.message || 'Direct connect failed.' });
+    }
+  });
+
+  app.options('/api/browser-agent/extension/assist', (req, res) => {
+    const reqOrigin = String(req.headers.origin || '');
+    if (reqOrigin.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.status(204).end();
+  });
+
+  app.post('/api/browser-agent/extension/assist', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const reqOrigin = String(req.headers.origin || '');
+    if (reqOrigin.startsWith('chrome-extension://')) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearer = /^Bearer\s+/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+      const device = verifyPairedExtensionToken(bearer);
+      if (!device) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized or invalid Chrome extension pairing token.' });
+      }
+      const result = await assistExtensionMessage({
+        message: req.body?.message,
+        snapshot: req.body?.snapshot,
+        screenshotDataUrl: req.body?.screenshotDataUrl,
+        history: req.body?.history,
+        nowIso: req.body?.nowIso,
+        timezoneOffsetMinutes: req.body?.timezoneOffsetMinutes,
+        customInstructions: req.body?.customInstructions
+      });
+      res.json({ ok: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Extension assistant failed.' });
+    }
+  });
+
   app.get('/api/browser-agent/extension.zip', (req, res) => {
     try {
       const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
@@ -2527,7 +2609,8 @@ Return JSON in this EXACT schema:
       const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
       const host = rawHost.replace(/[^a-zA-Z0-9.:[\]-]/g, '') || 'localhost:3000';
       const origin = `${proto}://${host}`;
-      const zip = buildChromeExtensionZip(origin);
+      const connectKey = getOrCreateExtensionConnectKey();
+      const zip = buildChromeExtensionZip(origin, connectKey);
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', 'attachment; filename="vixora-chrome-companion.zip"');
       res.setHeader('Cache-Control', 'no-store');

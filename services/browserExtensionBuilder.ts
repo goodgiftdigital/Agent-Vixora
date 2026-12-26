@@ -5,6 +5,7 @@ import { CURSOR_JS } from './extension/cursorJs';
 import { OPTIONS_CSS, OPTIONS_HTML, OPTIONS_JS } from './extension/optionsAssets';
 import { SIDEPANEL_CSS, SIDEPANEL_HTML, SIDEPANEL_JS } from './extension/sidepanelAssets';
 import { AGENT_SYSTEM_PROMPT } from './extension/systemPrompt';
+import { MIC_PERMISSION_HTML, MIC_PERMISSION_JS } from './extension/micPermissionAssets';
 
 export interface ExtensionFileEntry {
   name: string;
@@ -151,16 +152,16 @@ function generateOrangeIconPng(size: number): Buffer {
   return Buffer.concat([signature, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
 }
 
-export function buildChromeExtensionZip(defaultServerOrigin: string): Buffer {
+export function buildChromeExtensionZip(defaultServerOrigin: string, defaultConnectKey = ''): Buffer {
   const safeOrigin = defaultServerOrigin.replace(/\/+$/, '');
 
   const manifest = {
     manifest_version: 3,
     name: 'Vixora Autonomous Browser Agent',
-    version: '2.0.0',
+    version: '2.1.0',
     description:
-      'Autonomous Manifest V3 AI browser agent that understands pages, moves a smooth virtual cursor, works inside a dedicated AI Agent tab group, and completes multi-step tasks using your signed-in Chrome profile. Also stays compatible with Vixora Server pairing.',
-    permissions: ['tabs', 'tabGroups', 'scripting', 'activeTab', 'storage', 'sidePanel', 'alarms'],
+      'Autonomous Manifest V3 AI browser agent with 1-click Vixora direct connect & auto-reconnect, Live Voice commands, smart Question vs Task detection, scheduled tasks, smooth virtual cursor, and dedicated AI Agent tab group.',
+    permissions: ['tabs', 'tabGroups', 'scripting', 'activeTab', 'storage', 'sidePanel', 'alarms', 'notifications'],
     optional_permissions: ['debugger'],
     host_permissions: ['<all_urls>'],
     action: {
@@ -193,15 +194,15 @@ export function buildChromeExtensionZip(defaultServerOrigin: string): Buffer {
     ]
   };
 
-  const backgroundJs = buildBackgroundJs(safeOrigin);
+  const backgroundJs = buildBackgroundJs(safeOrigin, defaultConnectKey);
 
-  const readme = `# Vixora Autonomous Browser Agent (Manifest V3 — v2.0)
+  const readme = `# Vixora Autonomous Browser Agent (Manifest V3 — v2.1)
 
-An autonomous AI browser agent built for Chrome Manifest V3 that understands pages, plans multi-step workflows, animates a realistic on-screen cursor, works inside its own dedicated orange **AI Agent** tab group, and uses your real signed-in Chrome sessions — without asking for or storing your passwords.
+An autonomous AI browser agent built for Chrome Manifest V3 that connects directly to Vixora in **1 click** and automatically stays connected, supports **Live Voice** commands, understands **questions vs live tasks vs scheduled tasks**, animates a realistic on-screen cursor, and runs scheduled tasks automatically via \`chrome.alarms\`.
 
 Works in **two modes**:
-1. **Standalone Gemini Mode**: Add your own Gemini API key in the Extension Options page (stored strictly in \`chrome.storage.local\`).
-2. **Vixora Server Mode (Zero-Key)**: Pair with your Vixora server using a 6-digit code from \`/browser\` to run tasks with your server's multi-API AI router — no local key needed inside Chrome.
+1. **Vixora Direct Connect (Zero-Key, Recommended)**: Install the extension and click **Connect** in the Side Panel — connects immediately to your Vixora server with automatic keepalive & auto-reconnect.
+2. **Standalone Gemini Mode**: Optionally add your own Gemini API key in Extension Options (stored strictly in \`chrome.storage.local\`).
 
 ## Step-by-Step Installation
 1. Unzip \`vixora-chrome-companion.zip\` to a permanent folder on your computer.
@@ -256,6 +257,8 @@ What happens:
     { name: 'options.html', content: Buffer.from(OPTIONS_HTML, 'utf8') },
     { name: 'options.css', content: Buffer.from(OPTIONS_CSS, 'utf8') },
     { name: 'options.js', content: Buffer.from(OPTIONS_JS, 'utf8') },
+    { name: 'mic-permission.html', content: Buffer.from(MIC_PERMISSION_HTML, 'utf8') },
+    { name: 'mic-permission.js', content: Buffer.from(MIC_PERMISSION_JS, 'utf8') },
     { name: 'SYSTEM_PROMPT.md', content: Buffer.from(AGENT_SYSTEM_PROMPT, 'utf8') },
     { name: 'README.md', content: Buffer.from(readme, 'utf8') },
     { name: 'icons/icon16.png', content: generateOrangeIconPng(16) },

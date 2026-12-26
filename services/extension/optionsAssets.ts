@@ -60,21 +60,25 @@ export const OPTIONS_HTML = `<!DOCTYPE html>
     </section>
 
     <section class="card">
-      <h2>3. Optional: Pair with Vixora Server (Zero-Key Mode)</h2>
-      <p class="desc">If you don&apos;t want to store a Gemini API key in Chrome, pair with your Vixora server using a 6-digit code from <strong>/browser</strong>. The extension will use your server&apos;s multi-API AI router automatically.</p>
+      <h2>3. Vixora Direct Connect (1-Click, Auto-Reconnect)</h2>
+      <p class="desc">Click <strong>Connect to Vixora</strong> to link directly with zero codes. Once connected, Chrome keeps the live link active and automatically reconnects after sleep, refresh, or network drops.</p>
+      <div class="row" style="margin-bottom: 10px;">
+        <button id="directConnectBtn" class="btn primary">Connect to Vixora</button>
+        <button id="disconnectBtn" class="btn secondary">Disconnect</button>
+      </div>
+      <label class="toggle"><input id="autoReconnect" type="checkbox" checked /> Always stay connected (automatic keepalive &amp; reconnect)</label>
       <div class="grid-2">
         <div>
           <label for="vixoraServerUrl">Vixora Server URL</label>
           <input id="vixoraServerUrl" type="url" placeholder="https://your-vixora-url" />
         </div>
         <div>
-          <label for="pairCode">6-Digit Pairing Code</label>
+          <label for="pairCode">Optional 6-Digit Pairing Code (Fallback)</label>
           <input id="pairCode" type="text" maxlength="10" placeholder="e.g. 482910" />
         </div>
       </div>
       <div class="row" style="margin-top: 10px;">
-        <button id="pairBtn" class="btn primary">Pair Chrome</button>
-        <button id="disconnectBtn" class="btn secondary">Pause Relay</button>
+        <button id="pairBtn" class="btn secondary">Pair with Code</button>
       </div>
       <div id="relayStatus" class="status-msg"></div>
     </section>
@@ -267,6 +271,7 @@ export const OPTIONS_JS = `const fields = {
   includeScreenshots: document.getElementById('includeScreenshots'),
   confirmSensitive: document.getElementById('confirmSensitive'),
   confirmEveryAction: document.getElementById('confirmEveryAction'),
+  autoReconnect: document.getElementById('autoReconnect'),
   vixoraServerUrl: document.getElementById('vixoraServerUrl'),
   customInstructions: document.getElementById('customInstructions')
 };
@@ -275,6 +280,7 @@ const toggleKeyBtn = document.getElementById('toggleKeyBtn');
 const testKeyBtn = document.getElementById('testKeyBtn');
 const keyStatus = document.getElementById('keyStatus');
 const debuggerBtn = document.getElementById('debuggerBtn');
+const directConnectBtn = document.getElementById('directConnectBtn');
 const pairCode = document.getElementById('pairCode');
 const pairBtn = document.getElementById('pairBtn');
 const disconnectBtn = document.getElementById('disconnectBtn');
@@ -310,11 +316,14 @@ function loadSettings() {
     fields.includeScreenshots.checked = s.includeScreenshots !== false;
     fields.confirmSensitive.checked = s.confirmSensitive !== false;
     fields.confirmEveryAction.checked = Boolean(s.confirmEveryAction);
+    fields.autoReconnect.checked = s.vixoraAutoReconnect !== false;
     fields.vixoraServerUrl.value = s.vixoraServerUrl || '';
     fields.customInstructions.value = s.customInstructions || '';
     hasDebugger = Boolean(res.hasDebuggerPermission && s.useTrustedDebugger);
     updateDebuggerButton();
-    if (s.vixoraPairingToken) {
+    if (res.status?.connected) {
+      setStatus(relayStatus, 'Connected live to Vixora (auto-reconnect ON).', 'ok');
+    } else if (s.vixoraPairingToken) {
       setStatus(relayStatus, 'Paired with Vixora server.', 'ok');
     }
   });
@@ -357,6 +366,20 @@ debuggerBtn.addEventListener('click', async () => {
   }
 });
 
+directConnectBtn.addEventListener('click', () => {
+  const serverUrl = fields.vixoraServerUrl.value.trim();
+  directConnectBtn.disabled = true;
+  setStatus(relayStatus, 'Connecting directly to Vixora…');
+  chrome.runtime.sendMessage({ type: 'VIXORA_DIRECT_CONNECT', serverUrl }, (res) => {
+    directConnectBtn.disabled = false;
+    if (res?.ok) {
+      setStatus(relayStatus, 'Connected to Vixora! Auto-reconnect is active.', 'ok');
+    } else {
+      setStatus(relayStatus, res?.error || 'Direct connect failed.', 'err');
+    }
+  });
+});
+
 pairBtn.addEventListener('click', () => {
   const serverUrl = fields.vixoraServerUrl.value.trim();
   const code = pairCode.value.trim();
@@ -377,7 +400,7 @@ pairBtn.addEventListener('click', () => {
 
 disconnectBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'disconnect' }, () => {
-    setStatus(relayStatus, 'Relay paused.', '');
+    setStatus(relayStatus, 'Disconnected. Click Connect to Vixora anytime to reconnect.', '');
   });
 });
 
@@ -391,6 +414,7 @@ saveBtn.addEventListener('click', () => {
     includeScreenshots: fields.includeScreenshots.checked,
     confirmSensitive: fields.confirmSensitive.checked,
     confirmEveryAction: fields.confirmEveryAction.checked,
+    vixoraAutoReconnect: fields.autoReconnect.checked,
     vixoraServerUrl: fields.vixoraServerUrl.value.trim(),
     customInstructions: fields.customInstructions.value.trim()
   };

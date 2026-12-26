@@ -219,6 +219,7 @@ interface PersistedBrowserState {
   logs: BrowserActionLogEntry[];
   androidTasks: AndroidDeviceTask[];
   androidChatHistory: AndroidChatMessage[];
+  extensionInstallSecret?: string;
 }
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -251,7 +252,10 @@ function loadPersistedState(): PersistedBrowserState {
         extensionEnabled: typeof parsed.extensionEnabled === 'boolean' ? parsed.extensionEnabled : engine === 'extension',
         logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 120) : [],
         androidTasks: loadedTasks,
-        androidChatHistory: loadedChat
+        androidChatHistory: loadedChat,
+        extensionInstallSecret: typeof parsed.extensionInstallSecret === 'string' && parsed.extensionInstallSecret.length >= 16
+          ? parsed.extensionInstallSecret
+          : undefined
       };
     }
   } catch {}
@@ -520,6 +524,179 @@ export async function planExtensionAutonomousStep(input: {
 
   return {
     decision,
+    model: routed.model,
+    providerLabel: routed.providerLabel
+  };
+}
+
+export interface ExtensionAssistResult {
+  intent: 'question' | 'task' | 'schedule';
+  answer: string;
+  taskGoal?: string;
+  schedule?: {
+    scheduledForIso: string;
+    humanTime: string;
+    repeat: 'once' | 'hourly' | 'daily';
+  };
+  speakText: string;
+  model: string;
+  providerLabel: string;
+}
+
+export async function assistExtensionMessage(input: {
+  message: string;
+  snapshot?: any;
+  screenshotDataUrl?: string | null;
+  history?: Array<{ role: string; text: string }>;
+  nowIso?: string;
+  timezoneOffsetMinutes?: number;
+  customInstructions?: string;
+}): Promise<ExtensionAssistResult> {
+  const message = String(input.message || '').trim().slice(0, 4000);
+  if (!message) throw new Error('Message is required.');
+
+  const nowDate = input.nowIso && Number.isFinite(Date.parse(input.nowIso))
+    ? new Date(input.nowIso)
+    : new Date();
+  const tzOffsetMin = typeof input.timezoneOffsetMinutes === 'number' && Number.isFinite(input.timezoneOffsetMinutes)
+    ? input.timezoneOffsetMinutes
+    : 0;
+  const localNow = new Date(nowDate.getTime() - tzOffsetMin * 60_000);
+  const localNowStr = localNow.toISOString().replace('T', ' ').slice(0, 19);
+
+  let image: { data: string; mimeType: string } | null = null;
+  if (typeof input.screenshotDataUrl === 'string' && input.screenshotDataUrl.startsWith('data:image/')) {
+    const match = input.screenshotDataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+    if (match && match[2].length < 6_000_000) {
+      image = {
+        mimeType: match[1] === 'image/jpg' ? 'image/jpeg' : match[1],
+        data: match[2]
+      };
+    }
+  }
+
+  const snap = input.snapshot || null;
+  const snapSummary = snap
+    ? `URL: ${String(snap.url || '').slice(0, 300)}
+TITLE: ${String(snap.title || '').slice(0, 160)}
+VISIBLE TEXT EXCERPT:
+${String(snap.textExcerpt || '').slice(0, 3200)}
+KEY INTERACTIVE ELEMENTS:
+${(Array.isArray(snap.elements) ? snap.elements.slice(0, 35) : [])
+  .map((e: any) => `[${e.id}] ${e.role || e.tag} "${cleanMetaString(e.label || e.placeholder || '', 60) || ''}"`)
+  .join('\n')}`
+    : '(no active web page snapshot available)';
+
+  const histText = Array.isArray(input.history) && input.history.length
+    ? input.history.slice(-8).map((h) => `${h.role}: ${cleanMetaString(h.text, 240) || ''}`).join('\n')
+    : '(none)';
+
+  const custom = typeof input.customInstructions === 'string' ? input.customInstructions.trim().slice(0, 1000) : '';
+
+  const systemInstruction = `You are Vixora AI inside the user's Chrome browser extension.
+Your job is to classify EVERY user message (typed or spoken via Live Voice) into EXACTLY one intent:
+1. "question": The user is asking a question, chatting, greeting, requesting a summary/explanation of the current page, or asking for info that does NOT require clicking, navigating, typing, or changing tabs.
+   - Answer directly, clearly, and concisely using the current page snapshot/screenshot and general knowledge.
+   - Do NOT invent page facts that aren't in the snapshot/screenshot.
+2. "task": The user wants you to PERFORM an action right now in Chrome (open a site, navigate, search, click, fill a form, write a draft email, scroll, upload a file, extract across pages, manage tabs).
+   - Provide a clean imperative "taskGoal" and a short friendly confirmation in "answer".
+3. "schedule": The user wants a browser task (or reminder/check) to run LATER at a specific time, after a delay, or on a recurring schedule (e.g. "in 5 minutes open YouTube", "at 3pm check Gmail", "every day at 9am open analytics", "tomorrow morning draft...").
+   - Compute "scheduledForIso" as a FUTURE UTC ISO-8601 timestamp using the provided current time and timezone offset.
+   - Provide "humanTime" (e.g. "in 5 minutes" or "Today at 3:00 PM") and "repeat" ("once" | "hourly" | "daily").
+   - Provide a clean "taskGoal" with the scheduling phrase removed.
+
+Return ONLY valid JSON:
+{
+  "intent": "question" | "task" | "schedule",
+  "answer": "Helpful direct answer for question, or short confirmation for task/schedule",
+  "taskGoal": "Clean imperative goal (required for task and schedule)",
+  "scheduledForIso": "ISO 8601 UTC timestamp (only for schedule)",
+  "humanTime": "Short friendly schedule time (only for schedule)",
+  "repeat": "once" | "hourly" | "daily",
+  "speakText": "1-2 short natural sentences suitable for reading aloud in Live Voice (no markdown or URLs)"
+}${custom ? `\n\nUSER CUSTOM INSTRUCTIONS:\n${custom}` : ''}`;
+
+  const prompt = `CURRENT UTC TIME: ${nowDate.toISOString()}
+USER LOCAL TIME (approx, offset=${tzOffsetMin} min): ${localNowStr}
+
+RECENT CHAT:
+${histText}
+
+CURRENT ACTIVE TAB:
+${snapSummary}
+
+USER MESSAGE:
+"${message}"`;
+
+  const routed = await generateRoutedTextOrJson({
+    prompt,
+    systemInstruction,
+    image,
+    expectJson: true,
+    thinkingLevel: 'low'
+  });
+
+  const cleaned = String(routed.text || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      parsed = JSON.parse(cleaned.slice(start, end + 1));
+    } else {
+      throw new Error('Assistant did not return valid JSON.');
+    }
+  }
+
+  const rawIntent = String(parsed?.intent || 'question').toLowerCase();
+  const intent: 'question' | 'task' | 'schedule' =
+    rawIntent === 'schedule' ? 'schedule' : rawIntent === 'task' ? 'task' : 'question';
+
+  const answer = String(parsed?.answer || '').trim() ||
+    (intent === 'question' ? 'I could not answer that right now.' : `Got it: ${message}`);
+  const speakText = String(parsed?.speakText || answer)
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/https?:\/\/\S+/g, 'link')
+    .replace(/[*_#`>]/g, '')
+    .trim()
+    .slice(0, 360);
+
+  if (intent === 'schedule') {
+    let ts = parsed?.scheduledForIso ? Date.parse(String(parsed.scheduledForIso)) : NaN;
+    if (!Number.isFinite(ts) || ts <= nowDate.getTime() + 5_000) {
+      ts = nowDate.getTime() + 5 * 60_000;
+    }
+    const repeatRaw = String(parsed?.repeat || 'once').toLowerCase();
+    const repeat: 'once' | 'hourly' | 'daily' =
+      repeatRaw === 'daily' ? 'daily' : repeatRaw === 'hourly' ? 'hourly' : 'once';
+    return {
+      intent,
+      answer,
+      taskGoal: String(parsed?.taskGoal || message).trim(),
+      schedule: {
+        scheduledForIso: new Date(ts).toISOString(),
+        humanTime: String(parsed?.humanTime || new Date(ts).toLocaleString()).trim(),
+        repeat
+      },
+      speakText,
+      model: routed.model,
+      providerLabel: routed.providerLabel
+    };
+  }
+
+  return {
+    intent,
+    answer,
+    taskGoal: intent === 'task' ? String(parsed?.taskGoal || message).trim() : undefined,
+    speakText,
     model: routed.model,
     providerLabel: routed.providerLabel
   };
@@ -828,6 +1005,56 @@ export function exchangePairingCode(
   return { token: rawToken, deviceId, deviceType };
 }
 
+export function getOrCreateExtensionConnectKey(): string {
+  if (typeof state.extensionInstallSecret === 'string' && state.extensionInstallSecret.length >= 24) {
+    return state.extensionInstallSecret;
+  }
+  state.extensionInstallSecret = crypto.randomBytes(24).toString('base64url');
+  persistState();
+  return state.extensionInstallSecret;
+}
+
+export function directConnectChromeExtension(params: {
+  connectKey: string;
+  browserLabel?: string;
+  model?: string;
+}): { token: string; deviceId: string; deviceType: PairedDeviceType } {
+  const expected = getOrCreateExtensionConnectKey();
+  const provided = String(params.connectKey || '').trim();
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (!provided || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new Error('Invalid extension connect key. Re-download the latest Chrome extension ZIP from Vixora /browser or pair with a 6-digit code.');
+  }
+
+  const rawToken = `vxbr_${crypto.randomBytes(24).toString('base64url')}`;
+  const deviceId = `dev_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+  const label = cleanMetaString(params.browserLabel, 60) || 'Vixora Chrome Extension';
+
+  state.extensionEnabled = true;
+  state.activeEngine = 'extension';
+  state.tokenHashes = [
+    {
+      id: deviceId,
+      label,
+      hash: sha256(rawToken),
+      createdAt: new Date().toISOString(),
+      deviceType: 'chrome_extension',
+      model: cleanMetaString(params.model, 80)
+    },
+    ...state.tokenHashes.filter((t) => t.deviceType === 'android' || t.label !== label).slice(0, 9)
+  ];
+  persistState();
+  appendLog({
+    action: 'paired',
+    detail: `Direct-connected Chrome extension "${label}".`,
+    status: 'ok',
+    source: 'direct'
+  });
+  broadcastDashboard();
+  return { token: rawToken, deviceId, deviceType: 'chrome_extension' };
+}
+
 function rejectPendingAndroidCommands(reason: string): void {
   for (const [, p] of pendingAndroidCommands) {
     clearTimeout(p.timer);
@@ -893,6 +1120,7 @@ export function revokePairedDevice(deviceId: string): boolean {
 export function revokeAllPairedBrowsers(): void {
   state.tokenHashes = [];
   activePairingCode = null;
+  state.extensionInstallSecret = crypto.randomBytes(24).toString('base64url');
   persistState();
   if (extensionSocket) {
     try {
@@ -2444,7 +2672,18 @@ export function handleBrowserWsConnection(ws: WebSocket, request: IncomingMessag
     }
   });
 
+  const keepAliveInterval = setInterval(() => {
+    if (extensionSocket === ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.ping();
+      } catch {}
+    } else {
+      clearInterval(keepAliveInterval);
+    }
+  }, 20_000);
+
   const onDisconnect = () => {
+    clearInterval(keepAliveInterval);
     if (extensionSocket === ws) {
       extensionSocket = null;
       extensionMeta = null;
